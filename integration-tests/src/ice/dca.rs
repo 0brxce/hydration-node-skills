@@ -1144,7 +1144,7 @@ fn dca_through_stableswap_single_hop() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 99035129791013827215, "score");
+			assert_eq!(solution.score, 99045034259309967196, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1155,7 +1155,7 @@ fn dca_through_stableswap_single_hop() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 18);
 				assert_eq!(s.amount_in, 100000000u128);
-				assert_eq!(s.amount_out, 100035129791013827215u128);
+				assert_eq!(s.amount_out, 100045034259309967196u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1165,7 +1165,7 @@ fn dca_through_stableswap_single_hop() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 98490489034185927448, "score");
+			assert_eq!(solution.score, 98500132614003553307, "score");
 			// The first trade left the stableswap pools imbalanced enough that the
 			// second is split across the paths through assets 21 and 23 (+~12 bps).
 			assert_eq!(solution.trades.len(), 2, "trades count");
@@ -1178,7 +1178,7 @@ fn dca_through_stableswap_single_hop() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 18);
 				assert_eq!(s.amount_in, 100000000u128);
-				assert_eq!(s.amount_out, 99490489034185927448u128);
+				assert_eq!(s.amount_out, 99500132614003553307u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1260,7 +1260,7 @@ fn dca_through_omnipool_and_stableswap_multi_hop() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 10322, "score");
+			assert_eq!(solution.score, 10318, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1271,7 +1271,7 @@ fn dca_through_omnipool_and_stableswap_multi_hop() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 10);
 				assert_eq!(s.amount_in, 10000000000000u128);
-				assert_eq!(s.amount_out, 20322u128);
+				assert_eq!(s.amount_out, 20318u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1280,7 +1280,7 @@ fn dca_through_omnipool_and_stableswap_multi_hop() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 10322, "score");
+			assert_eq!(solution.score, 10318, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1291,7 +1291,7 @@ fn dca_through_omnipool_and_stableswap_multi_hop() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 10);
 				assert_eq!(s.amount_in, 10000000000000u128);
-				assert_eq!(s.amount_out, 20322u128);
+				assert_eq!(s.amount_out, 20318u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1366,7 +1366,7 @@ fn dca_through_aave_pair() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 977491, "score");
+			assert_eq!(solution.score, 977589, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1377,7 +1377,7 @@ fn dca_through_aave_pair() {
 				assert_eq!(s.asset_in, 22);
 				assert_eq!(s.asset_out, 1003);
 				assert_eq!(s.amount_in, 1000000u128);
-				assert_eq!(s.amount_out, 999900u128);
+				assert_eq!(s.amount_out, 999998u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1386,7 +1386,7 @@ fn dca_through_aave_pair() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 977491, "score");
+			assert_eq!(solution.score, 977589, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1397,7 +1397,7 @@ fn dca_through_aave_pair() {
 				assert_eq!(s.asset_in, 22);
 				assert_eq!(s.asset_out, 1003);
 				assert_eq!(s.amount_in, 1000000u128);
-				assert_eq!(s.amount_out, 999900u128);
+				assert_eq!(s.amount_out, 999998u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1521,7 +1521,7 @@ fn dca_stays_alive_when_trade_fails_until_lockdown_is_lifted() {
 		{
 			let solution = advance_and_solve(PERIOD);
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 9554442994231870026, "score");
+			assert_eq!(solution.score, 9555388978686744466, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1532,7 +1532,7 @@ fn dca_stays_alive_when_trade_fails_until_lockdown_is_lifted() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 100);
 				assert_eq!(s.amount_in, 10000000u128);
-				assert_eq!(s.amount_out, 9554442994231871026u128);
+				assert_eq!(s.amount_out, 9555388978686745466u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1742,7 +1742,7 @@ fn dca_retries_every_block_until_success() {
 		{
 			let solution = run_solver_and_submit();
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 9554442994231870026, "score");
+			assert_eq!(solution.score, 9555388978686744466, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -1753,7 +1753,7 @@ fn dca_retries_every_block_until_success() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 100);
 				assert_eq!(s.amount_in, 10000000u128);
-				assert_eq!(s.amount_out, 9554442994231871026u128);
+				assert_eq!(s.amount_out, 9555388978686745466u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			solution
@@ -1919,13 +1919,14 @@ fn submit_solution_should_fail_when_dca_trades_out_of_period() {
 		});
 }
 
-// Dynamic slippage must be enforced at resolve time, not only as a pre-filter
-// in get_valid_intents. Acrafted solution with resolve.amount_out
-// at the hard limit (below the oracle-derived slippage floor) is accepted.
-// Fix: enforce resolve.amount_out >= compute_dca_effective_limit(dca) in
-// validate_dca_intent_resolve.
+/// A solution claiming a DCA trade at its hard limit, below the oracle floor, is rejected
+/// by `validate_unsigned` and so never reaches a block.
 #[test]
-fn dca_slippage_not_enforced_at_resolve_time() {
+fn validate_unsigned_should_reject_solution_when_dca_claim_is_below_oracle_floor() {
+	use frame_support::pallet_prelude::{
+		InvalidTransaction, TransactionSource, TransactionValidityError, ValidateUnsigned,
+	};
+
 	TestNet::reset();
 	let alice: AccountId = ALICE.into();
 	let budget = 5 * TRADE_AMOUNT;
@@ -1956,12 +1957,6 @@ fn dca_slippage_not_enforced_at_resolve_time() {
 			let honest_solution = advance_and_solve(PERIOD);
 			let honest_out = honest_solution.resolved_intents[0].data.amount_out();
 			assert!(honest_out >= effective_limit);
-
-			// DCA still active after the first honest trade.
-			let dca_after_1 = match pallet_intent::Intents::<Runtime>::get(intent_id).unwrap().data {
-				ice_support::IntentData::Dca(dca) => dca,
-				_ => panic!("expected DCA"),
-			};
 
 			// Advance another period and get a second honest solution for the shape.
 			for _ in 0..PERIOD {
@@ -1999,29 +1994,13 @@ fn dca_slippage_not_enforced_at_resolve_time() {
 			// surplus = resolve.amount_out - dca.amount_out = 0
 			crafted.score = 0;
 
-			let hdx_before = Currencies::total_balance(HDX, &alice);
-			let bnc_before = Currencies::total_balance(BNC, &alice);
-
-			hydradx_run_to_next_block();
-			let result = pallet_ice::Pallet::<Runtime>::submit_solution(RuntimeOrigin::none(), crafted);
-
-			// Today: accepts (only hard limit is checked).
-			assert!(
-				result.is_err(),
-				"resolve at hard limit ({}) below oracle floor ({}) must be rejected; got {:?}",
-				dca.amount_out,
-				effective_limit,
-				result,
+			assert_eq!(
+				pallet_ice::Pallet::<Runtime>::validate_unsigned(
+					TransactionSource::InBlock,
+					&pallet_ice::Call::submit_solution { solution: crafted },
+				),
+				Err(TransactionValidityError::Invalid(InvalidTransaction::Call))
 			);
-			assert_eq!(Currencies::total_balance(HDX, &alice), hdx_before);
-			assert_eq!(Currencies::total_balance(BNC, &alice), bnc_before);
-
-			let dca_after = match pallet_intent::Intents::<Runtime>::get(intent_id).unwrap().data {
-				ice_support::IntentData::Dca(dca) => dca,
-				_ => panic!("expected DCA"),
-			};
-			assert_eq!(dca_after.remaining_budget, dca_after_1.remaining_budget);
-			assert_eq!(dca_after.last_execution_block, dca_after_1.last_execution_block);
 		});
 }
 
@@ -2076,11 +2055,11 @@ fn submit_intent_should_fail_when_dca_slippage_exceeds_the_runtime_cap() {
 
 /// Mirrors mainnet intent 33022831560945506806898098176165: 3% slippage with a hard
 /// limit 1.4% under the oracle estimate. Settlement enforces `max(hard_limit, oracle_min)`
-/// and the market clears the hard limit, but runtimes up to spec 447 withhold the DCA
-/// from `solver_input` because its hard limit exceeds `oracle_min`.
+/// and the market clears the hard limit, so `solver_input` must offer the DCA although its
+/// hard limit exceeds `oracle_min`.
 ///
-/// Follows the node path: `solver_input` → `readmit_withheld_dcas` → solve on the
-/// decoded snapshot → `validate_unsigned` → `submit_solution`. BOB's above-market swap
+/// Follows the node path: `solver_input` → solve on the decoded snapshot →
+/// `validate_unsigned` → `submit_solution`. BOB's above-market swap
 /// stands in for mainnet's dormant swaps: without an admitted intent `solver_input`
 /// returns no snapshot and the node has nothing to solve on.
 #[test]
@@ -2148,14 +2127,8 @@ fn dca_should_resolve_when_hard_limit_is_between_oracle_floor_and_market() {
 			}
 
 			let block = hydradx_runtime::System::block_number();
-			let (mut intents, encoded_state, eds, min_outs, fee, _mode) =
+			let (intents, encoded_state, _eds, min_outs, fee, _mode) =
 				pallet_ice::Pallet::<Runtime>::solver_input().expect("BOB's swap keeps the input non-empty");
-			ice_support::readmit::readmit_withheld_dcas(
-				&mut intents,
-				&eds,
-				pallet_intent::Intents::<Runtime>::iter().map(|(id, intent)| (id, intent.data)),
-				block,
-			);
 			assert!(
 				intents.iter().any(|i| i.id == dca_id),
 				"DCA {dca_id} not offered to the solver"

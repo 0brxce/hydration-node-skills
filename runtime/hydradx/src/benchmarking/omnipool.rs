@@ -86,6 +86,21 @@ pub fn init() -> DispatchResult {
 	Ok(())
 }
 
+/// Trades read the slip fee state only while it is enabled, so the trade benchmarks enable it and
+/// lower the level on both assets to measure the worst case.
+fn enable_slip_fee(assets: [AssetId; 2]) -> DispatchResult {
+	Omnipool::set_slip_fee(
+		RawOrigin::Root.into(),
+		Some(SlipFeeConfig {
+			max_slip_fee: Permill::from_percent(50),
+		}),
+	)?;
+	for asset_id in assets {
+		Omnipool::set_asset_slip_fee_level(RawOrigin::Root.into(), asset_id, 50, 75)?;
+	}
+	Ok(())
+}
+
 runtime_benchmarks! {
 	{Runtime, pallet_omnipool}
 
@@ -305,6 +320,8 @@ runtime_benchmarks! {
 		update_balance(DAI, &buyer, 500_000_000_000_000_u128);
 		Omnipool::buy(RawOrigin::Signed(buyer).into(), token_id, DAI, 30_000_000_000_000_u128, 100_000_000_000_000_u128)?;
 
+		enable_slip_fee([token_id, DAI])?;
+
 		let seller: AccountId = account("seller", 3, 1);
 		update_balance(token_id, &seller, 500_000_000_000_000_u128);
 
@@ -353,6 +370,8 @@ runtime_benchmarks! {
 		let buyer: AccountId = account("buyer", 2, 1);
 		update_balance(DAI, &buyer, 500_000_000_000_000_u128);
 		Omnipool::buy(RawOrigin::Signed(buyer).into(), token_id, DAI, 30_000_000_000_000_u128, 100_000_000_000_000_u128)?;
+
+		enable_slip_fee([token_id, DAI])?;
 
 		let seller: AccountId = account("seller", 3, 1);
 		update_balance(token_id, &seller, 500_000_000_000_000_u128);
@@ -433,6 +452,16 @@ runtime_benchmarks! {
 	}: { Omnipool::set_slip_fee(RawOrigin::Root.into(), Some(SlipFeeConfig { max_slip_fee: Permill::from_percent(50) }))? }
 	verify {
 		assert!(pallet_omnipool::SlipFee::<Runtime>::get().is_some());
+	}
+
+	set_asset_slip_fee_level {
+		init()?;
+	}: { Omnipool::set_asset_slip_fee_level(RawOrigin::Root.into(), DAI, 50, 150)? }
+	verify {
+		assert_eq!(
+			pallet_omnipool::SlipFeeLevel::<Runtime>::get(DAI),
+			pallet_omnipool::types::SlipFeeLevels { level_in: 50, level_out: 150 }
+		);
 	}
 
 	withdraw_protocol_liquidity {
@@ -544,6 +573,8 @@ runtime_benchmarks! {
 		update_balance(DAI, &buyer, 500_000_000_000_000_u128);
 		Omnipool::buy(RawOrigin::Signed(buyer).into(), token_id, DAI, 30_000_000_000_000_u128, 100_000_000_000_000_u128)?;
 
+		enable_slip_fee([token_id, DAI])?;
+
 		let seller: AccountId = account("seller", 3, 1);
 		update_balance(token_id, &seller, 500_000_000_000_000_u128);
 
@@ -596,6 +627,8 @@ runtime_benchmarks! {
 		let buyer: AccountId = account("buyer", 2, 1);
 		update_balance(DAI, &buyer, 500_000_000_000_000_u128);
 		Omnipool::buy(RawOrigin::Signed(buyer).into(), token_id, DAI, 30_000_000_000_000_u128, 100_000_000_000_000_u128)?;
+
+		enable_slip_fee([token_id, DAI])?;
 
 		let seller: AccountId = account("seller", 3, 1);
 		update_balance(token_id, &seller, 500_000_000_000_000_u128);

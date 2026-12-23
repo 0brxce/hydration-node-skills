@@ -26,13 +26,12 @@ use frame_support::{
 	ensure, parameter_types,
 	sp_runtime::traits::{One, PhantomData},
 	sp_runtime::{
-		app_crypto::sp_core::crypto::UncheckedFrom, traits::Zero, ArithmeticError, DispatchError, DispatchResult,
-		FixedPointNumber, Percent,
+		app_crypto::sp_core::crypto::UncheckedFrom, traits::Zero, DispatchError, DispatchResult, FixedPointNumber,
 	},
 	sp_runtime::{FixedU128, Perbill, Permill},
 	traits::{
-		AsEnsureOriginWithArg, ConstU32, ConstU64, Contains, Currency, Defensive, EitherOf, EnsureOrigin,
-		ExistenceRequirement, Get, Imbalance, LockIdentifier, NeverEnsureOrigin, OnUnbalanced,
+		AsEnsureOriginWithArg, ConstU32, ConstU64, Contains, Currency, EitherOf, EnsureOrigin, Get, Imbalance,
+		NeverEnsureOrigin, OnUnbalanced,
 	},
 	BoundedVec, PalletId,
 };
@@ -40,14 +39,12 @@ use frame_system::{EnsureRoot, RawOrigin};
 use hydradx_adapters::{
 	stableswap_peg_oracle::PegOracle, AssetFeeOraclePriceProvider, EmaOraclePriceAdapter, FreezableNFT,
 	MultiCurrencyLockedBalance, OmnipoolHookAdapter, OmnipoolRawOracleAssetVolumeProvider, OraclePriceProvider,
-	PriceAdjustmentAdapter, RelayChainBlockHashProvider, RelayChainBlockNumberProvider, StableswapHooksAdapter,
-	VestingInfo,
+	PriceAdjustmentAdapter, RelayChainBlockNumberProvider, StableswapHooksAdapter, VestingInfo,
 };
 #[cfg(feature = "runtime-benchmarks")]
 use hydradx_traits::evm::CallContext;
 use hydradx_traits::router::{Route, MAX_NUMBER_OF_TRADES};
 pub use hydradx_traits::{
-	fee::{InspectTransactionFeeCurrency, SwappablePaymentAssetTrader},
 	registry::Inspect,
 	router::{inverse_route, PoolType, Trade},
 	AccountIdFor, AssetKind, AssetPairAccountIdFor, Liquidity, NativePriceOracle, OnTradeHandler, OraclePeriod, Source,
@@ -61,9 +58,10 @@ use amm_simulator::uniswap_v3::Simulator as UniswapV3Simulator;
 use amm_simulator::xyk::Simulator as XykSimulator;
 
 use orml_traits::{
-	currency::{MultiCurrency, MultiLockableCurrency, MutationHooks, OnDeposit, OnTransfer},
-	GetByKey, Handler, Happened, NamedMultiReservableCurrency,
+	currency::{MultiCurrency, MutationHooks, OnDeposit, OnTransfer},
+	GetByKey, Handler, NamedMultiReservableCurrency,
 };
+use pallet_broadcast::types::ExecutionType;
 use pallet_currencies::{AssetTotalIssuance, BasicCurrencyAdapter};
 use pallet_dynamic_fees::types::FeeParams;
 use pallet_lbp::weights::WeightInfo as LbpWeights;
@@ -71,7 +69,6 @@ use pallet_omnipool::{
 	traits::{EnsurePriceWithin, OmnipoolHooks},
 	weights::WeightInfo as OmnipoolWeights,
 };
-use pallet_otc::NamedReserveIdentifier;
 use pallet_route_executor::{weights::WeightInfo as RouterWeights, AmmTradeWeights};
 use pallet_stableswap::weights::WeightInfo as StableswapWeights;
 use sp_runtime::{traits::Verify, MultiSignature};
@@ -132,12 +129,12 @@ pub struct CurrencyHooks;
 impl MutationHooks<AccountId, AssetId, Balance> for CurrencyHooks {
 	type OnDust = Duster;
 	type OnSlash = ();
-	type PreDeposit = SufficiencyCheck;
+	type PreDeposit = BannedAssetCheck;
 	type PostDeposit = pallet_circuit_breaker::fuses::issuance::IssuanceIncreaseFuse<Runtime>;
-	type PreTransfer = SufficiencyCheck;
+	type PreTransfer = BannedAssetCheck;
 	type PostTransfer = ();
 	type OnNewTokenAccount = AddTxAssetOnAccount<Runtime>;
-	type OnKilledTokenAccount = (RemoveTxAssetOnKilled<Runtime>, OnKilledTokenAccount);
+	type OnKilledTokenAccount = RemoveTxAssetOnKilled<Runtime>;
 }
 
 parameter_types! {
@@ -190,222 +187,35 @@ impl AssetDepositLimiter<AccountId, AssetId, Balance> for DepositCircuitBreaker 
 	type OnDepositRelease = OnDepositReleaseHandler;
 }
 
-pub const SUFFICIENCY_LOCK: LockIdentifier = *b"insuffED";
-
-parameter_types! {
-	//NOTE: This should always be > 1 otherwise we will payout more than we collected as ED for
-	//insufficient assets.
-	pub InsufficientEDinHDX: Balance = FixedU128::from_rational(11, 10)
-		.saturating_mul_int(<Runtime as pallet_balances::Config>::ExistentialDeposit::get());
-}
-
-pub struct SufficiencyCheck;
-impl SufficiencyCheck {
-	/// This function is used by `orml-toknes::MutationHooks` before a transaction is executed.
-	/// It is called from `PreDeposit` and `PreTransfer`.
-	/// If transferred asset is not sufficient asset, it calculates ED amount in user's fee asset
-	/// and transfers it from user to treasury account.
-	///
-	/// If user's fee asset is not sufficient asset, it calculates ED amount in DOT and transfers it to treasury through a swap
-	///
-	/// Function also locks corresponding HDX amount in the treasury because returned ED to the users
-	/// when the account is killed is in the HDX. We are collecting little bit more (currencty 10%)than
-	/// we are paying back when account is killed.
-	///
-	/// We assume account already paid ED if it holds transferred insufficient asset so additional
-	/// ED payment is not necessary.
-	///
-	/// NOTE: `OnNewTokenAccount` mutation hooks is not used because it can't fail so we would not
-	/// be able to fail transactions e.g. if the user doesn't have enough funds to pay ED.
-	///
-	/// ED payment - transfer:
-	/// - if both sender and dest. accounts are regular accounts, sender pays ED for dest. account.
-	/// - if sender is whitelisted account, dest. accounts pays its own ED.
-	///
-	/// ED payment - deposit:
-	/// - dest. accounts always pays its own ED no matter if it's whitelisted or not.
-	///
-	/// ED release:
-	/// ED is always released on account kill to killed account, whitelisting doesn't matter.
-	/// Released ED amount is calculated from locked HDX divided by number of accounts that paid
-	/// ED.
-	///
-	/// WARN:
-	/// `set_balance` - bypass `MutationHooks` so no one pays ED for these account but ED is still released
-	/// when account is killed.
-	///
-	/// Emits `pallet_asset_registry::Event::ExistentialDepositPaid` when ED was paid.
-	fn on_funds(asset: AssetId, paying_account: &AccountId, to: &AccountId) -> DispatchResult {
+pub struct BannedAssetCheck;
+impl BannedAssetCheck {
+	fn ensure_not_banned(asset: AssetId) -> DispatchResult {
 		if AssetRegistry::is_banned(asset) {
 			return Err(DispatchError::Other("BannedAssetTransfer"));
-		}
-
-		//NOTE: To prevent duplicate ED collection we assume account already paid ED
-		//if it has any amount of `asset`(exists in the storage).
-		if !orml_tokens::Accounts::<Runtime>::contains_key(to, asset) && !AssetRegistry::is_sufficient(asset) {
-			let fee_payment_asset = MultiTransactionPayment::account_currency(paying_account);
-
-			let ed_in_fee_asset = if AssetRegistry::is_sufficient(fee_payment_asset) {
-				let ed_in_fee_asset = MultiTransactionPayment::price(fee_payment_asset)
-					.ok_or(pallet_transaction_multi_payment::Error::<Runtime>::UnsupportedCurrency)?
-					.saturating_mul_int(InsufficientEDinHDX::get())
-					.max(1);
-
-				//NOTE: Account doesn't have enough funds to pay ED if this fail.
-				<Currencies as MultiCurrency<AccountId>>::transfer(
-					fee_payment_asset,
-					paying_account,
-					&TreasuryAccount::get(),
-					ed_in_fee_asset,
-					ExistenceRequirement::AllowDeath,
-				)
-				.map_err(|_| orml_tokens::Error::<Runtime>::ExistentialDeposit)?;
-
-				ed_in_fee_asset
-			} else {
-				let dot_asset_id = DotAssetId::get();
-
-				let ed_in_dot = MultiTransactionPayment::price(dot_asset_id)
-					.ok_or(pallet_transaction_multi_payment::Error::<Runtime>::UnsupportedCurrency)?
-					.saturating_mul_int(InsufficientEDinHDX::get())
-					.max(1);
-
-				let amount_in_without_fee =
-					XykPaymentAssetSupport::calculate_in_given_out(fee_payment_asset, dot_asset_id, ed_in_dot)?;
-				let trade_fee = XykPaymentAssetSupport::calculate_fee_amount(amount_in_without_fee)?;
-				let ed_in_fee_asset = amount_in_without_fee.saturating_add(trade_fee);
-
-				//NOTE: Account doesn't have enough funds to pay ED if this fail.
-				XykPaymentAssetSupport::buy(
-					paying_account,
-					fee_payment_asset,
-					DotAssetId::get(),
-					ed_in_dot,
-					ed_in_fee_asset,
-					&TreasuryAccount::get(),
-				)
-				.map_err(|_| orml_tokens::Error::<Runtime>::ExistentialDeposit)?;
-
-				ed_in_fee_asset
-			};
-
-			//NOTE: we are locking little bit less than charging.
-			let to_lock = pallet_balances::Locks::<Runtime>::get(TreasuryAccount::get())
-				.iter()
-				.find(|x| x.id == SUFFICIENCY_LOCK)
-				.map(|p| p.amount)
-				.unwrap_or_default()
-				.saturating_add(<Runtime as pallet_balances::Config>::ExistentialDeposit::get());
-
-			<Currencies as MultiLockableCurrency<AccountId>>::set_lock(
-				SUFFICIENCY_LOCK,
-				NativeAssetId::get(),
-				&TreasuryAccount::get(),
-				to_lock,
-			)?;
-
-			frame_system::Pallet::<Runtime>::inc_sufficients(to);
-
-			pallet_asset_registry::ExistentialDepositCounter::<Runtime>::mutate(|v| *v = v.saturating_add(1));
-
-			pallet_asset_registry::Pallet::<Runtime>::deposit_event(
-				pallet_asset_registry::Event::<Runtime>::ExistentialDepositPaid {
-					who: paying_account.clone(),
-					fee_asset: fee_payment_asset,
-					amount: ed_in_fee_asset,
-				},
-			);
 		}
 
 		Ok(())
 	}
 }
 
-impl OnTransfer<AccountId, AssetId, Balance> for SufficiencyCheck {
-	fn on_transfer(asset: AssetId, from: &AccountId, to: &AccountId, _amount: Balance) -> DispatchResult {
-		//This is mainly needed to disable charging any ED when we send the initial assetIn insufficient asset to the router account in the beginning of router trades
-		let router_account = pallet_route_executor::Pallet::<Runtime>::router_account();
-		if *to == <sp_runtime::AccountId32 as Into<AccountId>>::into(router_account) {
-			return Ok(());
-		}
-
-		//NOTE: `to` is paying ED if `from` is whitelisted.
-		//This can happen if pallet's account transfers insufficient tokens to another account.
-		if <Runtime as orml_tokens::Config>::DustRemovalWhitelist::contains(from) {
-			Self::on_funds(asset, to, to)
-		} else {
-			Self::on_funds(asset, from, to)
-		}
+impl OnTransfer<AccountId, AssetId, Balance> for BannedAssetCheck {
+	fn on_transfer(asset: AssetId, _from: &AccountId, _to: &AccountId, _amount: Balance) -> DispatchResult {
+		Self::ensure_not_banned(asset)
 	}
 }
 
-impl OnDeposit<AccountId, AssetId, Balance> for SufficiencyCheck {
-	fn on_deposit(asset: AssetId, to: &AccountId, _amount: Balance) -> DispatchResult {
-		Self::on_funds(asset, to, to)
+impl OnDeposit<AccountId, AssetId, Balance> for BannedAssetCheck {
+	fn on_deposit(asset: AssetId, _to: &AccountId, _amount: Balance) -> DispatchResult {
+		Self::ensure_not_banned(asset)
 	}
 }
 
-pub struct OnKilledTokenAccount;
-impl Happened<(AccountId, AssetId)> for OnKilledTokenAccount {
-	fn happened((who, asset): &(AccountId, AssetId)) {
-		if AssetRegistry::is_sufficient(*asset) || frame_system::Pallet::<Runtime>::account(who).sufficients.is_zero() {
-			return;
-		}
-
-		let (ed_to_refund, locked_ed) = RefundAndLockedEdCalculator::calculate();
-		let paid_counts = pallet_asset_registry::ExistentialDepositCounter::<Runtime>::get();
-
-		let to_lock = locked_ed.saturating_sub(ed_to_refund);
-
-		if to_lock.is_zero() {
-			let _ = <Currencies as MultiLockableCurrency<AccountId>>::remove_lock(
-				SUFFICIENCY_LOCK,
-				NativeAssetId::get(),
-				&TreasuryAccount::get(),
-			)
-			.defensive();
-		} else {
-			let _ = <Currencies as MultiLockableCurrency<AccountId>>::set_lock(
-				SUFFICIENCY_LOCK,
-				NativeAssetId::get(),
-				&TreasuryAccount::get(),
-				to_lock,
-			)
-			.defensive();
-		}
-
-		let _ = <Currencies as MultiCurrency<AccountId>>::transfer(
-			NativeAssetId::get(),
-			&TreasuryAccount::get(),
-			who,
-			ed_to_refund,
-			ExistenceRequirement::AllowDeath,
-		);
-
-		frame_system::Pallet::<Runtime>::dec_sufficients(who);
-		pallet_asset_registry::ExistentialDepositCounter::<Runtime>::set(paid_counts.saturating_sub(1));
-	}
-}
-pub struct RefundAndLockedEdCalculator;
-
-impl RefundAndLockedEdCalculator {
-	fn calculate() -> (Balance, Balance) {
-		let locked_ed = pallet_balances::Locks::<Runtime>::get(TreasuryAccount::get())
-			.iter()
-			.find(|x| x.id == SUFFICIENCY_LOCK)
-			.map(|p| p.amount)
-			.unwrap_or_default();
-
-		let paid_counts = pallet_asset_registry::ExistentialDepositCounter::<Runtime>::get();
-		let ed_to_refund = if paid_counts != 0 {
-			locked_ed.saturating_div(paid_counts)
-		} else {
-			0
-		};
-
-		(ed_to_refund, locked_ed)
-	}
-}
+// Token accounts of insufficient assets created before the ED scheme was retired hold a
+// `sufficients` ref that is deliberately never released: nothing on chain attributes a ref to the
+// scheme, and `sufficients` is shared with EVM account bindings and Frontier contract accounts, so
+// releasing on kill would let anyone consume a ref they never paid for by receiving and dusting an
+// insufficient asset. The cost is that an emptied legacy holder lingers as an empty system account
+// instead of being reaped.
 
 impl orml_tokens::Config for Runtime {
 	type Balance = Balance;
@@ -422,6 +232,16 @@ impl orml_tokens::Config for Runtime {
 
 parameter_types! {
 	pub ReserveAccount: AccountId = PalletId( * b"curreser").into_account_truncating();
+	// nested calls estimate up to ~1.1 bytes of proof per gas (a 400k-gas token call reached 362 KB in
+	// the integration suite), far above the gas / 4 a transaction gets
+	pub BoundErc20TransferMaxWeight: Weight = Weight::from_parts(
+		<<Runtime as pallet_evm::Config>::GasWeightMapping as pallet_evm::GasWeightMapping>::gas_to_weight(
+			crate::evm::erc20_currency::GAS_LIMIT,
+			false,
+		)
+		.ref_time(),
+		512 * 1024,
+	);
 }
 
 // The latest versions of the orml-currencies pallet don't emit events.
@@ -436,6 +256,7 @@ impl pallet_currencies::Config for Runtime {
 	type GetNativeCurrencyId = NativeAssetId;
 	type RegistryInspect = AssetRegistry;
 	type EgressHandler = circuit_breaker::WithdrawLimitHandler;
+	type BoundErc20TransferMaxWeight = BoundErc20TransferMaxWeight;
 	type WeightInfo = weights::pallet_currencies::HydraWeight<Runtime>;
 }
 
@@ -490,7 +311,6 @@ parameter_types! {
 	#[derive(PartialEq, Debug)]
 	pub const MinRegistryStrLimit: u32 = 3;
 	pub const SequentialIdOffset: u32 = 1_000_000;
-	pub const RegExternalWeightMultiplier: u64 = 10;
 }
 
 impl pallet_asset_registry::Config for Runtime {
@@ -502,7 +322,6 @@ impl pallet_asset_registry::Config for Runtime {
 	type StringLimit = RegistryStrLimit;
 	type MinStringLimit = MinRegistryStrLimit;
 	type SequentialIdStartAt = SequentialIdOffset;
-	type RegExternalWeightMultiplier = RegExternalWeightMultiplier;
 	type RegisterAssetHook = SetCodeForErc20Precompile;
 	type WeightInfo = weights::pallet_asset_registry::HydraWeight<Runtime>;
 }
@@ -593,7 +412,20 @@ impl pallet_omnipool::Config for Runtime {
 	);
 	type ExternalPriceOracle = EmaOraclePriceAdapter<EmaOracleSpotPriceShort, Runtime>;
 	type Fee = pallet_dynamic_fees::UpdateAndRetrieveFees<Runtime>;
+	type BaseFeeOnly = LiquidationCollateralSale;
 	type BurnProtocolFee = BurnProtocolFee;
+}
+
+pub struct LiquidationCollateralSale;
+
+impl Contains<AccountId> for LiquidationCollateralSale {
+	fn contains(signer: &AccountId) -> bool {
+		*signer == Router::router_account()
+			&& matches!(
+				Broadcast::get_context().as_slice(),
+				[.., ExecutionType::Liquidation(_), ExecutionType::Router(_)]
+			)
+	}
 }
 
 pub struct CircuitBreakerWhitelist;
@@ -848,52 +680,10 @@ impl pallet_xyk_liquidity_mining::Config for Runtime {
 	type WeightInfo = weights::pallet_xyk_liquidity_mining::HydraWeight<Runtime>;
 }
 
-// The reason why there is difference between PROD and benchmark is that it is not possible
-// to set validation data in parachain system pallet in the benchmarks.
-// So for benchmarking, we mock it out and return some hardcoded parent hash
-pub struct RelayChainBlockHashProviderAdapter<Runtime>(sp_std::marker::PhantomData<Runtime>);
-
-#[cfg(not(feature = "runtime-benchmarks"))]
-impl<Runtime> RelayChainBlockHashProvider for RelayChainBlockHashProviderAdapter<Runtime>
-where
-	Runtime: cumulus_pallet_parachain_system::Config,
-{
-	fn parent_hash() -> Option<cumulus_primitives_core::relay_chain::Hash> {
-		let validation_data = cumulus_pallet_parachain_system::ValidationData::<Runtime>::get();
-		match validation_data {
-			Some(data) => Some(data.parent_head.hash()),
-			None => None,
-		}
-	}
-}
-
-#[cfg(feature = "runtime-benchmarks")]
-impl<Runtime> RelayChainBlockHashProvider for RelayChainBlockHashProviderAdapter<Runtime>
-where
-	Runtime: cumulus_pallet_parachain_system::Config,
-{
-	fn parent_hash() -> Option<cumulus_primitives_core::relay_chain::Hash> {
-		None
-	}
-}
-
 use hydradx_traits::pools::SpotPriceProvider;
-#[cfg(feature = "runtime-benchmarks")]
-use hydradx_traits::PriceOracle;
 
 #[cfg(feature = "runtime-benchmarks")]
 use hydra_dx_math::ema::EmaPrice;
-
-#[cfg(feature = "runtime-benchmarks")]
-pub struct DummyOraclePriceProvider;
-#[cfg(feature = "runtime-benchmarks")]
-impl PriceOracle<AssetId> for DummyOraclePriceProvider {
-	type Price = EmaPrice;
-
-	fn price(_route: &[Trade<AssetId>], _period: OraclePeriod) -> Option<Self::Price> {
-		Some(EmaPrice::one())
-	}
-}
 
 #[cfg(feature = "runtime-benchmarks")]
 pub struct DummySpotPriceProvider;
@@ -912,33 +702,13 @@ impl SpotPriceProvider<AssetId> for DummySpotPriceProvider {
 
 pub const DOT_ASSET_LOCATION: AssetLocation = AssetLocation(polkadot_xcm::v5::Location::parent());
 
-pub struct DotAssetId;
-impl Get<AssetId> for DotAssetId {
-	fn get() -> AssetId {
-		let invalid_id =
-			pallet_asset_registry::Pallet::<crate::Runtime>::next_asset_id().defensive_unwrap_or(AssetId::MAX);
-
-		match pallet_asset_registry::Pallet::<crate::Runtime>::location_to_asset(DOT_ASSET_LOCATION) {
-			Some(asset_id) => asset_id,
-			None => invalid_id,
-		}
-	}
-}
-
 impl frame_system::offchain::SigningTypes for Runtime {
 	type Public = <MultiSignature as Verify>::Signer;
 	type Signature = MultiSignature;
 }
 
 parameter_types! {
-	pub MinBudgetInNativeCurrency: Balance = 1000 * UNITS;
-	pub MaxSchedulesPerBlock: u32 = 6;
-	pub MaxPriceDifference: Permill = Permill::from_rational(15u32, 1000u32);
-	pub MaxConfigurablePriceDifference: Permill = Permill::from_percent(5);
 	pub MinimalPeriod: u32 = 15;
-	pub BumpChance: Percent = Percent::from_percent(17);
-	pub NamedReserveId: NamedReserveIdentifier = *b"dcaorder";
-	pub MaxNumberOfRetriesOnError: u8 = 3;
 	pub ShortOraclePeriod: OraclePeriod = OraclePeriod::Short;
 }
 
@@ -950,77 +720,6 @@ pub type FeePriceOracle = AssetFeeOraclePriceProvider<
 	MultiTransactionPayment,
 	ShortOraclePeriod,
 >;
-
-pub struct RetryOnErrorForDca;
-
-impl Contains<DispatchError> for RetryOnErrorForDca {
-	fn contains(t: &DispatchError) -> bool {
-		let errors: Vec<DispatchError> = vec![
-			pallet_omnipool::Error::<Runtime>::AssetNotFound.into(),
-			pallet_omnipool::Error::<Runtime>::NotAllowed.into(),
-			// Off-by-one rounding on aToken balanceOf can trip the omnipool's
-			// pre-trade ensure_can_withdraw. Retry on a later block — the aave
-			// liquidity index is timestamp-dependent, so the rounding boundary
-			// shifts and a later attempt may pass.
-			pallet_omnipool::Error::<Runtime>::InsufficientBalance.into(),
-			// same class as dca's own retriable TradeLimitReached — erc20/aToken rounding
-			// can undershoot the dry-run output passed as router min limit
-			pallet_route_executor::Error::<Runtime>::TradingLimitReached.into(),
-			pallet_dispatcher::Error::<Runtime>::EvmOutOfGas.into(),
-			pallet_dispatcher::Error::<Runtime>::UniswapV3InsufficientLiquidity.into(),
-			pallet_circuit_breaker::Error::<Runtime>::DepositLimitExceededForWhitelistedAccount.into(),
-		];
-		errors.contains(t)
-	}
-}
-
-impl pallet_dca::Config for Runtime {
-	type AssetId = AssetId;
-	type TerminateOrigin = EitherOf<EnsureRoot<Self::AccountId>, EitherOf<TechCommitteeMajority, GeneralAdmin>>;
-	type Currencies = Currencies;
-	type RelayChainBlockHashProvider = RelayChainBlockHashProviderAdapter<Runtime>;
-	type RandomnessProvider = DCA;
-	type IntentMigrator = Intent;
-	#[cfg(not(feature = "runtime-benchmarks"))]
-	type OraclePriceProvider = OraclePriceProvider<AssetId, EmaOracle, LRNA>;
-	#[cfg(feature = "runtime-benchmarks")]
-	type OraclePriceProvider = DummyOraclePriceProvider;
-	#[cfg(not(feature = "runtime-benchmarks"))]
-	type RouteExecutor = Router;
-	#[cfg(feature = "runtime-benchmarks")]
-	type RouteExecutor = pallet_route_executor::DummyRouter<Runtime>;
-	type RouteProvider = Router;
-	type MaxPriceDifferenceBetweenBlocks = MaxPriceDifference;
-	type MaxConfigurablePriceDifferenceBetweenBlocks = MaxConfigurablePriceDifference;
-	type MinimalPeriod = MinimalPeriod;
-	type BumpChance = BumpChance;
-	type MaxSchedulePerBlock = MaxSchedulesPerBlock;
-	type MaxNumberOfRetriesOnError = MaxNumberOfRetriesOnError;
-	type NativeAssetId = NativeAssetId;
-	type MinBudgetInNativeCurrency = MinBudgetInNativeCurrency;
-	type MinimumTradingLimit = MinTradingLimit;
-	type FeeReceiver = TreasuryAccount;
-	type NamedReserveId = NamedReserveId;
-	type WeightToFee = WeightToFee;
-	type AmmTradeWeights = RouterWeightInfo;
-	type WeightInfo = weights::pallet_dca::HydraWeight<Runtime>;
-	#[cfg(not(feature = "runtime-benchmarks"))]
-	type NativePriceOracle = FeePriceOracle;
-	#[cfg(feature = "runtime-benchmarks")]
-	type NativePriceOracle = AssetFeeOraclePriceProvider<
-		NativeAssetId,
-		MultiTransactionPayment,
-		Router,
-		DummyOraclePriceProvider,
-		MultiTransactionPayment,
-		ShortOraclePeriod,
-	>;
-	type RetryOnError = RetryOnErrorForDca;
-	type PolkadotNativeAssetId = DotAssetId;
-	type SwappablePaymentAssetSupport = XykPaymentAssetSupport;
-	type ExtraGasSupport = Dispatcher;
-	type GasWeightMapping = evm::FixedHydraGasWeightMapping<Runtime>;
-}
 
 // Provides weight info for the router. Router extrinsics can be executed with different AMMs, so we split the router weights into two parts:
 // the router extrinsic overhead and the AMM weight.
@@ -1156,7 +855,7 @@ impl AmmTradeWeights<Trade<AssetId>> for RouterWeightInfo {
 		weight
 	}
 
-	// Used in DCA::schedule extrinsic, which calls Router::calculate_buy_trade_amounts
+	// Router::calculate_buy_trade_amounts
 	fn calculate_buy_trade_amounts_weight(route: &[Trade<AssetId>]) -> Weight {
 		let mut weight = Weight::zero();
 		let c = 1; // number of times AMM::calculate_buy is executed
@@ -1189,7 +888,7 @@ impl AmmTradeWeights<Trade<AssetId>> for RouterWeightInfo {
 		weight
 	}
 
-	// Used in DCA::on_initialize for Order::Sell, which calls Router::calculate_sell_trade_amounts and Router::sell.
+	// Router::calculate_sell_trade_amounts and Router::sell.
 	fn sell_and_calculate_sell_trade_amounts_weight(route: &[Trade<AssetId>]) -> Weight {
 		let mut weight = Weight::zero();
 		let c = 1; // number of times AMM::calculate_sell is executed
@@ -1221,7 +920,7 @@ impl AmmTradeWeights<Trade<AssetId>> for RouterWeightInfo {
 		weight
 	}
 
-	// Used in DCA::on_initialize for Order::Buy, which calls 2 * Router::calculate_buy_trade_amounts and Router::buy.
+	// 2 * Router::calculate_buy_trade_amounts and Router::buy.
 	fn buy_and_calculate_buy_trade_amounts_weight(route: &[Trade<AssetId>]) -> Weight {
 		let mut weight = Weight::zero();
 		let c = 3; // number of times AMM::calculate_buy is executed
@@ -1806,6 +1505,7 @@ impl pallet_referrals::Config for Runtime {
 
 parameter_types! {
 	pub const LiquidationGasLimit: u64 = 4_000_000;
+	pub RecordedProofSize: Option<u64> = cumulus_primitives_storage_weight_reclaim::get_proof_size();
 	pub BorrowingTreasuryAccount: AccountId = EVMAccounts::account_id(H160::from(hex!["E52567fF06aCd6CBe7BA94dc777a3126e180B6d9"]));
 }
 
@@ -1856,6 +1556,7 @@ impl pallet_liquidation::Config for Runtime {
 	type EvmErrorDecoder = EvmErrorDecoder;
 	type AuthorityOrigin = EitherOf<EnsureRoot<Self::AccountId>, GeneralAdmin>;
 	type GigaHdx = crate::gigahdx::GigaHdxLiquidationSupport;
+	type RecordedProofSize = RecordedProofSize;
 }
 
 impl pallet_broadcast::Config for Runtime {}
@@ -1935,6 +1636,23 @@ impl Get<bool> for IceSettlementEnabled {
 	}
 }
 
+pub struct IntentMovableReserve;
+impl pallet_intent::MovableReserve<AccountId> for IntentMovableReserve {
+	fn movable_reserve(asset: AssetId, who: &AccountId) -> Balance {
+		if asset == NativeAssetId::get() {
+			// The cap pallet-balances puts on `repatriate_reserved`: a lock may cover reserved
+			// balance, since a vote counts it and a transfer may take free balance below the lock.
+			<Balances as frame_support::traits::fungible::InspectHold<AccountId>>::reducible_total_balance_on_hold(
+				who,
+				frame_support::traits::tokens::Fortitude::Polite,
+			)
+		} else {
+			// Tokens and erc20 move a reserve regardless of locks.
+			Balance::MAX
+		}
+	}
+}
+
 impl pallet_intent::Config for Runtime {
 	type LazyExecutorHandler = LazyExecutor;
 	type RegistryHandler = AssetRegistry;
@@ -1950,6 +1668,7 @@ impl pallet_intent::Config for Runtime {
 	type DcaEarlyWindow = DcaEarlyWindow;
 	type SettlementEnabled = IceSettlementEnabled;
 	type MaxIntentsPerAccount = sp_core::ConstU32<100>;
+	type MovableReserve = IntentMovableReserve;
 	type WeightInfo = weights::pallet_intent::HydraWeight<Runtime>;
 }
 
@@ -2268,7 +1987,6 @@ use crate::evm::aave_trade_executor::Aave;
 use crate::evm::uniswap_v3_trade_executor::UniswapV3;
 #[cfg(feature = "runtime-benchmarks")]
 use crate::helpers::benchmark_helpers::CircuitBreakerBenchmarkHelper;
-use pallet_xyk::types::AssetPair;
 
 #[cfg(feature = "runtime-benchmarks")]
 use pallet_referrals::BenchmarkHelper as RefBenchmarkHelper;
@@ -2363,74 +2081,6 @@ impl PriceProvider<AssetId> for ReferralsDummyPriceProvider {
 			return Some(EmaPrice::one());
 		}
 		Some(EmaPrice::new(1_000_000_000_000, 2_000_000_000_000_000_000))
-	}
-}
-
-pub struct XykPaymentAssetSupport;
-
-impl InspectTransactionFeeCurrency<AssetId> for XykPaymentAssetSupport {
-	fn is_transaction_fee_currency(asset: AssetId) -> bool {
-		asset == CORE_ASSET_ID || MultiTransactionPayment::contains(&asset)
-	}
-}
-
-impl SwappablePaymentAssetTrader<AccountId, AssetId, Balance> for XykPaymentAssetSupport {
-	fn is_trade_supported(from: AssetId, into: AssetId) -> bool {
-		XYK::exists(pallet_xyk::types::AssetPair::new(from, into))
-	}
-
-	fn calculate_fee_amount(swap_amount: Balance) -> Result<Balance, DispatchError> {
-		let xyk_exchange_rate = XYKExchangeFee::get();
-
-		hydra_dx_math::fee::calculate_pool_trade_fee(swap_amount, xyk_exchange_rate)
-			.ok_or(ArithmeticError::Overflow.into())
-	}
-
-	fn calculate_in_given_out(
-		insuff_asset_id: AssetId,
-		asset_out: AssetId,
-		asset_out_amount: Balance,
-	) -> Result<Balance, DispatchError> {
-		let asset_pair = AssetPair::new(insuff_asset_id, asset_out);
-		if !XYK::exists(asset_pair) {
-			return Err(pallet_xyk::Error::<Runtime>::TokenPoolNotFound.into());
-		}
-
-		let asset_pair_account = XYK::get_pair_id(asset_pair);
-		let out_reserve = Currencies::free_balance(asset_out, &asset_pair_account);
-		let in_reserve = Currencies::free_balance(insuff_asset_id, &asset_pair_account.clone());
-
-		hydra_dx_math::xyk::calculate_in_given_out(out_reserve, in_reserve, asset_out_amount)
-			.map_err(|_err| ArithmeticError::Overflow.into())
-	}
-
-	fn calculate_out_given_in(
-		asset_in: AssetId,
-		asset_out: AssetId,
-		asset_in_amount: Balance,
-	) -> Result<Balance, DispatchError> {
-		let asset_pair = AssetPair::new(asset_in, asset_out);
-		if !XYK::exists(asset_pair) {
-			return Err(pallet_xyk::Error::<Runtime>::TokenPoolNotFound.into());
-		}
-
-		let asset_pair_account = XYK::get_pair_id(asset_pair);
-		let in_reserve = Currencies::free_balance(asset_in, &asset_pair_account.clone());
-		let out_reserve = Currencies::free_balance(asset_out, &asset_pair_account);
-
-		hydra_dx_math::xyk::calculate_out_given_in(in_reserve, out_reserve, asset_in_amount)
-			.map_err(|_err| ArithmeticError::Overflow.into())
-	}
-
-	fn buy(
-		origin: &AccountId,
-		asset_in: AssetId,
-		asset_out: AssetId,
-		amount: Balance,
-		max_limit: Balance,
-		dest: &AccountId,
-	) -> DispatchResult {
-		XYK::buy_for(origin, AssetPair { asset_in, asset_out }, amount, max_limit, dest)
 	}
 }
 

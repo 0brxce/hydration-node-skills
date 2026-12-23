@@ -221,6 +221,7 @@ impl pallet_omnipool::Config for Test {
 	type AuthorityOrigin = EnsureRoot<Self::AccountId>;
 	type HubAssetId = LRNAAssetId;
 	type Fee = FeeProvider;
+	type BaseFeeOnly = frame_support::traits::Nothing;
 	type WeightInfo = ();
 	type HdxAssetId = HDXAssetId;
 	type NFTCollectionId = PosiitionCollectionId;
@@ -264,6 +265,7 @@ impl pallet_currencies::Config for Test {
 	type GetNativeCurrencyId = NativeCurrencyId;
 	type RegistryInspect = MockBoundErc20<Test>;
 	type EgressHandler = pallet_currencies::MockEgressHandler<Test>;
+	type BoundErc20TransferMaxWeight = ();
 	type WeightInfo = ();
 }
 parameter_types! {

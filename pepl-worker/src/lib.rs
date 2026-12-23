@@ -8,10 +8,12 @@ use hex_literal::hex;
 use hydradx_runtime::evm::precompiles::erc20_mapping::Erc20MappingApi;
 use hydradx_runtime::RuntimeCall;
 use hydradx_runtime::RuntimeEvent;
+use hydradx_traits::router::Route;
 use hyper::{StatusCode, Uri};
 use hyperv14 as hyper;
 use pallet_currencies_rpc_runtime_api::CurrenciesApi;
 use pallet_ethereum::Transaction;
+use pallet_ice_runtime_api::LiquidityStateApi;
 use pepl_worker_support::traits::RuntimeApiProvider;
 use pepl_worker_support::traits::RuntimeClient;
 use pepl_worker_support::types::AssetId;
@@ -19,6 +21,7 @@ use pepl_worker_support::types::Balance;
 use pepl_worker_support::types::BlockNumber;
 use pepl_worker_support::types::Borrower;
 use pepl_worker_support::types::MoneyMarket;
+use pepl_worker_support::types::Timestamp;
 use pepl_worker_support::Hydration;
 use primitives::AccountId;
 use primitives::EvmAddress;
@@ -29,13 +32,13 @@ use sc_transaction_pool_api::InPoolTransaction;
 use sc_transaction_pool_api::TransactionPool;
 use sc_transaction_pool_api::TransactionSource;
 use serde::Deserialize;
+use sp_api::Core;
 use sp_api::ProvideRuntimeApi;
 use sp_core::H256;
 use sp_core::U256;
 use sp_runtime::traits::Block;
 use sp_runtime::traits::Header as HeaderT;
 use sp_runtime::traits::Zero;
-use sp_runtime::BoundedVec;
 use sp_runtime::OpaqueExtrinsic;
 use sp_runtime::SaturatedConversion;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +49,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use xcm_runtime_apis::dry_run::DryRunApi;
 
+pub mod routing;
 #[cfg(test)]
 mod tests;
 
@@ -74,10 +78,15 @@ const LIQUIDATIONS_PER_BLOCK: u8 = 20;
 // number would be worse than not capping it: the shards run in parallel with no global sort, so the
 // survivors would be an arbitrary subset rather than the largest positions — the tx pool already
 // picks the right ones, ordering by `unsigned_priority` (= collateral at risk). The valve is
-// therefore set above what a block can execute anyway (~250-600 `liquidate` calls fit the normal
-// PoV budget), so it only ever trims work that could not have landed this block, and `longevity(1)`
-// plus the next block's scan re-finds whatever was trimmed.
+// therefore set far above what a block can execute (a handful of `liquidate` calls fit the normal
+// PoV budget), so it only ever trims work that could not have landed this block, and the next
+// block's scan re-finds whatever was trimmed.
 pub const MAX_SCAN_DRY_RUNS_PER_BLOCK: usize = 256;
+
+// Halvings tried when no liquidation executes at the size that restores the target HF.
+// ponytail: fixed halving ladder; bisect on the route simulation if the pool depth it leaves
+// unused matters.
+pub const MAX_SIZE_DOWN_HALVINGS: u32 = 6;
 
 // Default worker log prefix (overridable once a CLI flag exists).
 const DEFAULT_LOG_PREFIX: &str = "pepl-worker";
@@ -122,7 +131,31 @@ pub const ZERO_DEBT_READS_BEFORE_PRUNE: u32 = 3;
 // After a liquidation is handed to the tx pool, the same (pool, borrower) is not re-submitted for
 // this many blocks. v1 used a per-block `liquidated_users` set plus a `tx_waitlist`; v2 scans in
 // independent shards, so the cooldown lives on the main task and is applied at both submit sites.
+// Applies on a runtime without the expiring call; an expiring liquidation is resubmitted as soon as
+// it has expired, see `submit_cooldown_blocks`.
 pub const SUBMIT_COOLDOWN_BLOCKS: BlockNumber = 4;
+
+// First runtime with `submit_liquidation`, the liquidation call that expires.
+pub const SUBMIT_LIQUIDATION_SPEC_VERSION: u32 = 459;
+
+// Blocks after the one a liquidation was decided on that can include it. Two, not one: under load a
+// scan outlasts the block time and the worker runs a block behind, and with one block every
+// liquidation it then submits has already expired.
+pub const LIQUIDATION_LIFETIME_BLOCKS: BlockNumber = 2;
+
+// `FixedVelocityConsensusHook` permits one block beyond `BLOCK_PROCESSING_VELOCITY` to fill the
+// unincluded segment. All of those blocks can carry the same Aura-slot timestamp.
+pub const MAX_BLOCKS_PER_SLOT: u32 = primitives::constants::chain::BLOCK_PROCESSING_VELOCITY.saturating_add(1);
+
+/// Timestamp the next block executes at, given how many blocks already carry `now`. Every block of
+/// a slot carries the slot's timestamp, so it only advances once the slot is full.
+pub fn next_block_timestamp(now: Timestamp, blocks_at_now: u32) -> Timestamp {
+	if blocks_at_now >= MAX_BLOCKS_PER_SLOT {
+		now.saturating_add(primitives::constants::time::SLOT_DURATION / 1_000)
+	} else {
+		now
+	}
+}
 
 // Contracts' addresses
 pub mod contracts {
@@ -209,6 +242,7 @@ pub mod storage_key {
 	use super::*;
 
 	pub const SYSTEM_EVENTS: [u8; 32] = hex!("26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7");
+	pub const TIMESTAMP_NOW: [u8; 32] = hex!("f0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb");
 
 	/// `pallet_liquidation::BorrowingContract` — the main money-market pool. ValueQuery:
 	/// an absent value means the chain uses the pallet's default (the main pool).
@@ -689,6 +723,30 @@ pub struct LiquidationDecision {
 	pub user: EvmAddress,
 	pub debt_to_cover: Balance,
 	pub priority: u64,
+	/// Collateral the liquidation seizes; the amount the route is priced for.
+	pub collateral_amount: Balance,
+	/// Empty = the router's stored route for the pair.
+	pub route: Route<AssetId>,
+	/// Last block that can include the liquidation. `None` on a runtime that predates
+	/// `submit_liquidation`: the liquidation is then submitted as `liquidate_with_pool`.
+	pub valid_until: Option<BlockNumber>,
+}
+
+/// Last block that can include a liquidation decided on block `decided_on`, `None` when the
+/// runtime cannot take an expiring liquidation yet.
+pub fn liquidation_valid_until(spec_version: u32, decided_on: BlockNumber) -> Option<BlockNumber> {
+	(spec_version >= SUBMIT_LIQUIDATION_SPEC_VERSION).then(|| decided_on.saturating_add(LIQUIDATION_LIFETIME_BLOCKS))
+}
+
+/// Blocks a borrower is not resubmitted for after its liquidation was handed to the pool. For an
+/// expiring liquidation, as long as it lives: resubmitting earlier would decide on a state the
+/// pending liquidation has not changed yet, and both would land.
+pub fn submit_cooldown_blocks(valid_until: Option<BlockNumber>) -> BlockNumber {
+	if valid_until.is_some() {
+		LIQUIDATION_LIFETIME_BLOCKS
+	} else {
+		SUBMIT_COOLDOWN_BLOCKS
+	}
 }
 
 /// Pure decision step: given an up-to-date money market and borrower, decide whether — and how —
@@ -700,19 +758,32 @@ pub fn decide_liquidation(
 	money_market: &MoneyMarket,
 	borrower: &Borrower,
 ) -> Option<LiquidationDecision> {
+	decide_liquidation_options(cfg, money_market, borrower)
+		.into_iter()
+		.next()
+}
+
+/// Every (collateral, debt) decision for the borrower, best first. The first one is
+/// `decide_liquidation`'s pick; the rest are fallbacks for when it cannot execute.
+pub fn decide_liquidation_options(
+	cfg: &LiquidationTaskConfig,
+	money_market: &MoneyMarket,
+	borrower: &Borrower,
+) -> Vec<LiquidationDecision> {
 	let log_prefix = cfg.log_prefix.as_str();
 
 	if borrower.total_collateral < cfg.min_collateral {
 		log::trace!(target: LOG_TARGET, "{:?} decide_liquidation(): collateral below min, skipping, borrower: {:?}, collateral: {:?}", log_prefix, borrower.address, borrower.total_collateral);
-		return None;
+		return Vec::new();
 	}
 
-	let hf = borrower
-		.calc_health_factor(money_market)
-		.inspect_err(|e| {
+	let hf = match borrower.calc_health_factor(money_market) {
+		Ok(hf) => hf,
+		Err(e) => {
 			log::error!(target: LOG_TARGET, "{:?} decide_liquidation(): failed to calc health factor, skipping, borrower: {:?}, err: {:?}", log_prefix, borrower.address, e);
-		})
-		.ok()?;
+			return Vec::new();
+		}
+	};
 
 	if hf.is_zero() {
 		log::debug!(target: LOG_TARGET, "{:?} decide_liquidation(): borrower with 0 health factor, borrower: {:?}", log_prefix, borrower.address);
@@ -720,21 +791,21 @@ pub fn decide_liquidation(
 
 	if hf >= U256::from(ONE_HF) {
 		log::trace!(target: LOG_TARGET, "{:?} decide_liquidation(): healthy borrower, borrower: {:?}", log_prefix, borrower.address);
-		return None;
+		return Vec::new();
 	}
 
 	let target_hf = cfg.target_hf.into();
-	let liq_option = match money_market.calc_best_liquidation_option_for(borrower, target_hf, log_prefix) {
-		Ok(Some(opt)) => opt,
-		Ok(None) => {
-			log::info!(target: LOG_TARGET, "{:?} decide_liquidation(): no liquidation option, borrower: {:?}, health_factor: {:?}", log_prefix, borrower.address, hf);
-			return None;
-		}
+	let liq_options = match money_market.calc_ranked_liquidation_options_for(borrower, target_hf, log_prefix) {
+		Ok(opts) => opts,
 		Err(e) => {
 			log::error!(target: LOG_TARGET, "{:?} decide_liquidation(): failed to calc liquidation option, borrower: {:?}, health_factor: {:?}, err: {:?}", log_prefix, borrower.address, hf, e);
-			return None;
+			return Vec::new();
 		}
 	};
+	if liq_options.is_empty() {
+		log::info!(target: LOG_TARGET, "{:?} decide_liquidation(): no liquidation option, borrower: {:?}, health_factor: {:?}", log_prefix, borrower.address, hf);
+		return Vec::new();
+	}
 
 	let priority: u64 = borrower
 		.total_collateral
@@ -742,37 +813,56 @@ pub fn decide_liquidation(
 		.unwrap_or(Zero::zero())
 		.saturated_into();
 
-	let Some(coll) = money_market.reserves.get(&liq_option.collateral_asset) else {
-		log::error!(target: LOG_TARGET, "{:?} decide_liquidation(): collateral reserve not found. THIS SHOULD NEVER HAPPEN, please report to project maintainers, reserve: {:?}", log_prefix, liq_option.collateral_asset);
-		return None;
-	};
-	let Some(debt) = money_market.reserves.get(&liq_option.debt_asset) else {
-		log::error!(target: LOG_TARGET, "{:?} decide_liquidation(): debt reserve not found. THIS SHOULD NEVER HAPPEN, please report to project maintainers, reserve: {:?}", log_prefix, liq_option.debt_asset);
-		return None;
-	};
+	liq_options
+		.into_iter()
+		.filter_map(|liq_option| {
+			let Some(coll) = money_market.reserves.get(&liq_option.collateral_asset) else {
+				log::error!(target: LOG_TARGET, "{:?} decide_liquidation(): collateral reserve not found. THIS SHOULD NEVER HAPPEN, please report to project maintainers, reserve: {:?}", log_prefix, liq_option.collateral_asset);
+				return None;
+			};
+			let Some(debt) = money_market.reserves.get(&liq_option.debt_asset) else {
+				log::error!(target: LOG_TARGET, "{:?} decide_liquidation(): debt reserve not found. THIS SHOULD NEVER HAPPEN, please report to project maintainers, reserve: {:?}", log_prefix, liq_option.debt_asset);
+				return None;
+			};
 
-	Some(LiquidationDecision {
-		collateral_asset: coll.asset_id,
-		debt_asset: debt.asset_id,
-		user: borrower.address,
-		debt_to_cover: liq_option.debt_to_liquidate.saturated_into(),
-		priority,
-	})
+			Some(LiquidationDecision {
+				collateral_asset: coll.asset_id,
+				debt_asset: debt.asset_id,
+				user: borrower.address,
+				debt_to_cover: liq_option.debt_to_liquidate.saturated_into(),
+				priority,
+				collateral_amount: liq_option.collateral_amount.saturated_into(),
+				route: Route::new(),
+				valid_until: None,
+			})
+		})
+		.collect()
 }
 
-/// The unsigned `liquidate_with_pool` call for a decision. `pool` is the market the decision was
-/// made against; the pallet rejects the call if it is not the pool the liquidation would execute
-/// on. The call carries `unsigned_priority = collateral-at-risk`, so the tx pool orders competing
-/// liquidations for the block builder.
+/// The unsigned call for a decision. `pool` is the market the decision was made against; the
+/// pallet rejects the call if it is not the pool the liquidation would execute on. The priority is
+/// the collateral at risk, so the tx pool orders competing liquidations for the block builder.
 pub fn liquidation_call(decision: &LiquidationDecision, pool: EvmAddress) -> RuntimeCall {
-	RuntimeCall::Liquidation(pallet_liquidation::Call::liquidate_with_pool {
-		pool,
-		collateral_asset: decision.collateral_asset,
-		debt_asset: decision.debt_asset,
-		user: decision.user,
-		debt_to_cover: decision.debt_to_cover,
-		route: BoundedVec::new(),
-		unsigned_priority: Some(decision.priority),
+	RuntimeCall::Liquidation(match decision.valid_until {
+		Some(valid_until) => pallet_liquidation::Call::submit_liquidation {
+			pool,
+			collateral_asset: decision.collateral_asset,
+			debt_asset: decision.debt_asset,
+			user: decision.user,
+			debt_to_cover: decision.debt_to_cover,
+			route: decision.route.clone(),
+			priority: decision.priority,
+			valid_until,
+		},
+		None => pallet_liquidation::Call::liquidate_with_pool {
+			pool,
+			collateral_asset: decision.collateral_asset,
+			debt_asset: decision.debt_asset,
+			user: decision.user,
+			debt_to_cover: decision.debt_to_cover,
+			route: decision.route.clone(),
+			unsigned_priority: Some(decision.priority),
+		},
 	})
 }
 
@@ -810,6 +900,80 @@ where
 		},
 		_ => DryRun::Unknown,
 	}
+}
+
+/// The first of a borrower's ranked decisions that has a route and survives the dry run, as the
+/// call to submit. Each dry run takes a permit from `dry_runs` (see `MAX_SCAN_DRY_RUNS_PER_BLOCK`).
+///
+/// v1 dry-ran before resubmitting "to prevent spamming with extrinsic that will fail (e.g. because
+/// of not being profitable)". A rejected option falls through to the next one: stopping at the top
+/// pick made a borrower whose best pair could not execute permanently invisible.
+///
+/// When no option executes at the size that restores the target HF, the ones whose collateral
+/// sale did not cover the debt are retried at half the size, up to `MAX_SIZE_DOWN_HALVINGS` times.
+/// A liquidation too large for the pool to absorb never becomes viable on its own: the size only
+/// grows as the HF falls. A smaller one leaves the borrower liquidatable, so the next blocks
+/// continue it. Any other failure is not retried, a smaller size would spend dry runs on it for
+/// nothing.
+pub fn first_viable_liquidation(
+	pool: EvmAddress,
+	kind: InstanceKind,
+	decisions: Vec<LiquidationDecision>,
+	liquidity: Option<&routing::LiquidityState>,
+	dry_runs: &AtomicUsize,
+	mut dry_run: impl FnMut(RuntimeCall) -> DryRun,
+	log_prefix: &str,
+) -> Option<RuntimeCall> {
+	let not_profitable: sp_runtime::DispatchError =
+		pallet_liquidation::Error::<hydradx_runtime::Runtime>::NotProfitable.into();
+	let mut candidates = decisions;
+	for halvings in 0..=MAX_SIZE_DOWN_HALVINGS {
+		let mut short = Vec::new();
+		for full_size in candidates {
+			// Aave seizes collateral in proportion to the debt covered, so both scale together.
+			let decision = LiquidationDecision {
+				debt_to_cover: full_size.debt_to_cover >> halvings,
+				collateral_amount: full_size.collateral_amount >> halvings,
+				..full_size.clone()
+			};
+			if decision.debt_to_cover == 0 {
+				continue;
+			}
+			let decision = match routing::route_decision(kind, liquidity, decision, log_prefix) {
+				Ok(decision) => decision,
+				Err(routing::Unroutable::Shortfall) => {
+					short.push(full_size);
+					continue;
+				}
+				Err(routing::Unroutable::NoRoute) => continue,
+			};
+			if dry_runs.fetch_add(1, Ordering::Relaxed) >= MAX_SCAN_DRY_RUNS_PER_BLOCK {
+				log::warn!(target: LOG_TARGET, "{log_prefix:?} first_viable_liquidation(): per-block scan valve of {MAX_SCAN_DRY_RUNS_PER_BLOCK} decisions reached, deferring borrower {:?} to the next block", decision.user);
+				return None;
+			}
+			let call = liquidation_call(&decision, pool);
+			match dry_run(call.clone()) {
+				DryRun::WouldSucceed => {
+					if halvings > 0 {
+						log::info!(target: LOG_TARGET, "{log_prefix:?} first_viable_liquidation(): liquidating {:?} at 1/{} of the size that restores the target HF, debt_to_cover: {}", decision.user, 1u32 << halvings, decision.debt_to_cover);
+					}
+					return Some(call);
+				}
+				DryRun::Unknown => {
+					log::warn!(target: LOG_TARGET, "{log_prefix:?} first_viable_liquidation(): dry run unavailable, submitting liquidation for {:?} unchecked", decision.user);
+					return Some(call);
+				}
+				DryRun::WouldFail(e) => {
+					log::debug!(target: LOG_TARGET, "{log_prefix:?} first_viable_liquidation(): dry run says {} -> {} for {:?} would fail ({e:?}), trying the next option", decision.collateral_asset, decision.debt_asset, decision.user);
+					if e == not_profitable {
+						short.push(full_size);
+					}
+				}
+			}
+		}
+		candidates = short;
+	}
+	None
 }
 
 /// Wrap a call as the opaque unsigned extrinsic the tx pool takes (sync — no tx pool needed).
@@ -1293,7 +1457,8 @@ pub(crate) fn parse_oracle_price_updates(transaction: &Transaction) -> Vec<(Stri
 }
 
 /// Apply pending DIA price updates to a *fresh* money market, then re-decide liquidations for the
-/// borrowers holding any repriced reserve — the same-block oracle fast-path.
+/// borrowers holding any repriced reserve — the same-block oracle fast-path. One ranked list of
+/// decisions per liquidatable borrower (see `decide_liquidation_options`).
 ///
 /// Both directly-quoted reserves (symbol == base) and derived reserves (symbol *contains* base —
 /// e.g. `gDOT`/`vDOT` for a `DOT` update) are repriced. A derived reserve is scaled by the ratio
@@ -1309,7 +1474,7 @@ pub fn apply_oracle_updates_and_decide(
 	updates: &[(String, U256)],
 	borrowers: &[Borrower],
 	base_prices: &HashMap<String, U256>,
-) -> Vec<LiquidationDecision> {
+) -> Vec<Vec<LiquidationDecision>> {
 	use ethabi::ethereum_types::U512;
 
 	let scale = |v: U256, num: U256, den: U256| -> U256 {
@@ -1396,11 +1561,28 @@ pub fn apply_oracle_updates_and_decide(
 			}
 		}
 
-		if let Some(decision) = decide_liquidation(cfg, money_market, &b) {
-			decisions.push(decision);
+		let options = decide_liquidation_options(cfg, money_market, &b);
+		if !options.is_empty() {
+			decisions.push(options);
 		}
 	}
 	decisions
+}
+
+/// Raw storage reads at `at`. A failed read is logged and reads as unset.
+fn storage_reader<'a, B: Block, C: RuntimeClient<B>>(
+	client: &'a C,
+	at: B::Hash,
+	log_prefix: &'a str,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + 'a {
+	move |key| {
+		client
+			.storage(at, &StorageKey(key.to_vec()))
+			.inspect_err(|e| log::error!(target: LOG_TARGET, "{log_prefix:?} storage read failed, err: {e:?}"))
+			.ok()
+			.flatten()
+			.map(|data| data.0)
+	}
 }
 
 pub async fn run<C, B, CL, TP>(task: LiquidationTask<C, B, TP>, client: Arc<CL>)
@@ -1411,14 +1593,22 @@ where
 	CL::Api: EthereumRuntimeRPCApi<B>
 		+ Erc20MappingApi<B>
 		+ CurrenciesApi<B, AssetId, AccountId, Balance>
-		+ DryRunApi<B, RuntimeCall, hydradx_runtime::RuntimeEvent, hydradx_runtime::OriginCaller>,
+		+ DryRunApi<B, RuntimeCall, hydradx_runtime::RuntimeEvent, hydradx_runtime::OriginCaller>
+		+ LiquidityStateApi<B>,
 	B: hydradx_runtime::BlockT,
 	<B as Block>::Extrinsic: From<OpaqueExtrinsic>,
 	<B as BlockT>::Extrinsic: frame_support::traits::IsType<hydradx_runtime::opaque::UncheckedExtrinsic>,
 	TP: TransactionPool<Block = B> + 'static,
-	C: RuntimeClient<B>,
+	C: RuntimeClient<B> + Sync,
 {
 	let mut blocks_stream = client.import_notification_stream();
+	// A runtime whose version cannot be read is treated as one that predates the expiring call.
+	let spec_version_at = |hash: B::Hash| {
+		client
+			.runtime_api()
+			.version(hash)
+			.map_or(0, |version| version.spec_version)
+	};
 	// Mempool monitor for pending DIA oracle-update txs — drives the same-block fast-path.
 	let mut tx_stream = task.transaction_pool.import_notification_stream();
 
@@ -1481,10 +1671,12 @@ where
 	// life of the process and starve the per-block scan.
 	let mut pool_resolve_backoff: HashMap<EvmAddress, (u32, BlockNumber)> = HashMap::new();
 	// (pool, borrower) → block the next submission is allowed at. Replaces v1's `liquidated_users`
-	// dedup and `tx_waitlist`: a decision that reverts on chain (the dry run cannot catch every
-	// case) is re-derived identically next block, and with `longevity(1)` it would be re-included
-	// every block at no cost to the submitter.
+	// dedup and `tx_waitlist`, and keeps the oracle fast path from doubling a liquidation the scan
+	// of the same block already submitted.
 	let mut submit_cooldown: HashMap<(EvmAddress, EvmAddress), BlockNumber> = HashMap::new();
+	// Liquidity snapshot of the last block that needed one, reused by the oracle fast path under
+	// the same staleness bound as the money-market cache.
+	let mut cached_liquidity: Option<(BlockNumber, routing::LiquidityState)> = None;
 	// Per-instance money market + borrowers are cached on each instance from its latest scan.
 	// The oracle fast-path reuses them (applying only the pending price delta) instead of
 	// re-fetching — a fetch is ~200ms of runtime-API EVM calls, too slow to beat the block that
@@ -1528,6 +1720,12 @@ where
 		  }
 
 		  if !b.is_new_best {
+			  continue;
+		  }
+
+		  // Behind on imports: a liquidation decided on this block could not make the next one.
+		  if client.info().best_hash != b.hash {
+			  log::debug!(target: LOG_TARGET, "{:?} run(): block {:?} is no longer the best block, skipping its scan", task.cfg.log_prefix, b.hash);
 			  continue;
 		  }
 
@@ -1579,11 +1777,12 @@ where
 		  }
 
 		  let block_number: BlockNumber = (*b.header.number()).saturated_into();
+		  let valid_until = liquidation_valid_until(spec_version_at(b.hash), block_number);
 
 		  // Everything that needs the (non-`Send`) runtime API happens in this scope: instance
 		  // bootstrap/discovery, per-instance money-market fetches, and event discovery. Plain
 		  // data (`now` + per-instance scan contexts) moves out for the parallel scan.
-		  let (now, mut scan_ctxs) = {
+		  let (now, exec_now, mut scan_ctxs) = {
 			  let runtime_api = client.runtime_api();
 			  let api = pepl_worker_support::types::ApiProvider::<&CL::Api>(runtime_api.deref());
 
@@ -1591,6 +1790,27 @@ where
 				  log::error!(target: LOG_TARGET, "{:?} run(): failed to read timestamp for block {:?}, skipping", task.cfg.log_prefix, b.hash);
 				  continue;
 			  };
+			  // The tx executes in the next block: price interest at that block's timestamp, or a
+			  // borrower that interest pushes under 1.0 at a slot boundary is seen a block late.
+			  // Parents are read from storage: a runtime API instance refuses calls at a second block.
+			  let timestamp_at = |hash| {
+				  task.client
+					  .storage(hash, &StorageKey(storage_key::TIMESTAMP_NOW.to_vec()))
+					  .ok()
+					  .flatten()
+					  .and_then(|d| u64::decode(&mut &d.0[..]).ok())
+					  .map(|ms| ms / 1_000)
+			  };
+			  let mut blocks_at_now = 1;
+			  let mut cursor = *b.header.parent_hash();
+			  while blocks_at_now < MAX_BLOCKS_PER_SLOT
+				  && timestamp_at(cursor) == Some(now)
+			  {
+				  blocks_at_now += 1;
+				  let Ok(Some(parent)) = client.header(cursor) else { break };
+				  cursor = *parent.parent_hash();
+			  }
+			  let exec_now = next_block_timestamp(now, blocks_at_now);
 
 			  // --- On-chain instance bootstrap (primary source, no external dependency) ---
 			  // The chain itself names the markets: `Liquidation.BorrowingContract` (main) and
@@ -1863,7 +2083,7 @@ where
 				  }
 			  }
 
-			  (now, ctxs)
+			  (now, exec_now, ctxs)
 		  };
 
 		  // Flattened (instance, borrower) pairs — one parallel fan-out serves all markets.
@@ -1890,6 +2110,7 @@ where
 		  // Permits for the expensive half of a decision (`dry_run_liquidation`), reserved
 		  // atomically across the shards. See `MAX_SCAN_DRY_RUNS_PER_BLOCK`.
 		  let dry_runs = AtomicUsize::new(0);
+		  let liquidity_cell: std::sync::OnceLock<Option<routing::LiquidityState>> = std::sync::OnceLock::new();
 
 		  tokio::task::block_in_place(|| {
 			  std::thread::scope(|scope| {
@@ -1902,8 +2123,10 @@ where
 					  let cfg = &task.cfg;
 					  let found = &found;
 					  let dry_runs = &dry_runs;
+					  let liquidity_cell = &liquidity_cell;
 					  let best = b.hash;
 					  let submit_cooldown = &submit_cooldown;
+					  let runtime_client = &task.client;
 					  scope.spawn(move || {
 						  let runtime_api = client.runtime_api();
 						  let api = pepl_worker_support::types::ApiProvider::<&CL::Api>(runtime_api.deref());
@@ -1911,7 +2134,7 @@ where
 							  let Some(Some(ctx)) = scan_ctxs.get(*idx) else { continue };
 							  let log_prefix = ctx.log_prefix.as_str();
 							  let Some(borrower) =
-								  ctx.hydration.fetch_borrower(&api, best, block_number, &ctx.mm, *addr, now)
+								  ctx.hydration.fetch_borrower(&api, best, block_number, &ctx.mm, *addr, exec_now)
 							  else {
 								  // Infra failure — keep the borrower; the set shrinks only on on-chain evidence.
 								  log::error!(target: LOG_TARGET, "{log_prefix:?} run(): failed to fetch borrower {addr:?}, skipping");
@@ -1922,51 +2145,72 @@ where
 								  continue;
 							  }
 							  let mut submitted = false;
-							  if let Some(decision) = decide_liquidation(cfg, &ctx.mm, &borrower) {
+							  // GigaHdx decisions are re-mapped to the aToken collateral first
+							  // (fail-closed on a missing mapping).
+							  let decisions: Vec<LiquidationDecision> = decide_liquidation_options(cfg, &ctx.mm, &borrower)
+								  .iter()
+								  .filter_map(|d| map_decision_collateral(d, ctx.kind, &ctx.atoken_map, log_prefix))
+								  .map(|d| LiquidationDecision { valid_until, ..d })
+								  .collect();
+							  let on_cooldown = submit_cooldown
+								  .get(&(ctx.mm.pool, borrower.address))
+								  .is_some_and(|until| block_number < *until);
+							  if !decisions.is_empty() && on_cooldown {
+								  log::debug!(target: LOG_TARGET, "{log_prefix:?} run(): borrower {:?} is on submit cooldown, not resubmitting", borrower.address);
+							  } else if !decisions.is_empty() {
+								  // Healthy at `now`, underwater at `exec_now`: the dry run executes at `now`,
+								  // where the liquidation still reverts, so it cannot judge this one.
+								  let crossing = exec_now != now
+									  && ctx
+										  .hydration
+										  .fetch_borrower(&api, best, block_number, &ctx.mm, *addr, now)
+										  .and_then(|b| b.calc_health_factor(&ctx.mm).ok())
+										  .is_some_and(|hf| hf >= U256::from(ONE_HF));
+								  if crossing {
+									  log::debug!(target: LOG_TARGET, "{log_prefix:?} run(): borrower {:?} goes underwater at the next block's timestamp, submitting without dry run", borrower.address);
+								  }
+								  // Fetched by the first shard that needs it, shared by the rest.
+								  let liquidity = liquidity_cell
+									  .get_or_init(|| {
+										  routing::fetch_liquidity_state(
+											  runtime_api.deref(),
+											  best,
+											  storage_reader(runtime_client, best, log_prefix),
+											  log_prefix,
+										  )
+									  })
+									  .as_ref();
 								  // Submit-on-find: build the tx here (sync) and spawn the async submit.
-								  // GigaHdx decisions are re-mapped to the aToken collateral first
-								  // (fail-closed on a missing mapping).
-								  if let Some(mapped) = map_decision_collateral(&decision, ctx.kind, &ctx.atoken_map, log_prefix) {
-									  let on_cooldown = submit_cooldown
-										  .get(&(ctx.mm.pool, mapped.user))
-										  .is_some_and(|until| block_number < *until);
-									  if on_cooldown {
-										  log::debug!(target: LOG_TARGET, "{log_prefix:?} run(): borrower {:?} is on submit cooldown, not resubmitting", mapped.user);
-									  } else if dry_runs.fetch_add(1, Ordering::Relaxed) >= MAX_SCAN_DRY_RUNS_PER_BLOCK {
-										  log::warn!(target: LOG_TARGET, "{log_prefix:?} run(): per-block scan valve of {MAX_SCAN_DRY_RUNS_PER_BLOCK} decisions reached, deferring borrower {:?} to the next block", mapped.user);
-									  } else {
-										  let call = liquidation_call(&mapped, ctx.mm.pool);
-										  // v1 dry-ran before resubmitting "to prevent spamming with
-										  // extrinsic that will fail (e.g. because of not being
-										  // profitable)". `decide_liquidation` never models the
-										  // collateral sale, so a position that is underwater by the
-										  // worker's math can still revert with `NotProfitable` — and
-										  // with `longevity(1)` it would be rebuilt and re-included
-										  // every block, free, forever. Decisions are rare, so paying
-										  // for one simulation each is cheap.
-										  match dry_run_liquidation(runtime_api.deref(), best, call.clone()) {
-											  DryRun::WouldFail(e) => {
-												  log::debug!(target: LOG_TARGET, "{log_prefix:?} run(): dry run says liquidation for {:?} would fail ({e:?}), not submitting", mapped.user);
-											  }
-											  DryRun::WouldSucceed | DryRun::Unknown => {
-												  if let Some(opaque) = encode_liquidation_opaque(call, log_prefix) {
-													  let pool = pool.clone();
-													  let user = mapped.user;
-													  let prefix = ctx.log_prefix.clone();
-													  found.fetch_add(1, Ordering::Relaxed);
-													  submitted = true;
-													  handle.spawn(async move {
-														  // A pool rejection (duplicate, pool limits, `InvalidTransaction` from
-														  // `validate_unsigned`) must never look like a landed liquidation —
-														  // that is the invisible-miss shape the worker exists to eliminate.
-														  match pool.submit_one(best, TransactionSource::Local, opaque.into()).await {
-															  Ok(_) => log::debug!(target: LOG_TARGET, "{prefix:?} run(): submitted liquidation for borrower {user:?}"),
-															  Err(e) => log::error!(target: LOG_TARGET, "{prefix:?} run(): failed to submit liquidation for borrower {user:?}, err: {e:?}"),
-														  }
-													  });
-												  }
-											  }
+								  if let Some(call) = first_viable_liquidation(
+									  ctx.mm.pool,
+									  ctx.kind,
+									  decisions,
+									  liquidity,
+									  dry_runs,
+									  |call| {
+										  if crossing {
+											  DryRun::WouldSucceed
+										  } else {
+											  dry_run_liquidation(runtime_api.deref(), best, call)
 										  }
+									  },
+									  log_prefix,
+								  ) {
+									  if let Some(opaque) = encode_liquidation_opaque(call, log_prefix) {
+										  let pool = pool.clone();
+										  let user = borrower.address;
+										  let prefix = ctx.log_prefix.clone();
+										  found.fetch_add(1, Ordering::Relaxed);
+										  submitted = true;
+										  handle.spawn(async move {
+											  // A pool rejection (duplicate, pool limits, `InvalidTransaction` from
+											  // `validate_unsigned`) must never look like a landed liquidation —
+											  // that is the invisible-miss shape the worker exists to eliminate.
+											  match pool.submit_one(best, TransactionSource::Local, opaque.into()).await {
+												  Ok(_) => log::debug!(target: LOG_TARGET, "{prefix:?} run(): submitted liquidation for borrower {user:?}"),
+												  Err(e) => log::error!(target: LOG_TARGET, "{prefix:?} run(): failed to submit liquidation for borrower {user:?}, err: {e:?}"),
+											  }
+										  });
 									  }
 								  }
 							  }
@@ -1978,13 +2222,17 @@ where
 			  });
 		  });
 
+		  if let Some(Some(state)) = liquidity_cell.into_inner() {
+			  cached_liquidity = Some((block_number, state));
+		  }
+
 		  // Drain results: prune repaid borrowers, collect the rest for each instance's
 		  // fast-path cache, and arm the submit cooldown for anything handed to the pool.
 		  let mut fetched: Vec<Vec<Borrower>> = instances.iter().map(|_| Vec::new()).collect();
 		  for ScanResult { idx, addr, borrower, submitted } in result_rx {
 			  if submitted {
 				  if let Some(pool) = instances[idx].pool {
-					  submit_cooldown.insert((pool, addr), block_number.saturating_add(SUBMIT_COOLDOWN_BLOCKS));
+					  submit_cooldown.insert((pool, addr), block_number.saturating_add(submit_cooldown_blocks(valid_until)));
 				  }
 			  }
 			  match borrower {
@@ -2075,6 +2323,7 @@ where
 		  let info = client.info();
 		  let best = info.best_hash;
 		  let best_number: BlockNumber = info.best_number.saturated_into();
+		  let valid_until = liquidation_valid_until(spec_version_at(best), best_number);
 		  // A market whose per-block scan keeps failing keeps serving its last good snapshot.
 		  // Deciding from it submits liquidations sized against long-repaid debt on every oracle
 		  // tick — each rejected on chain — so bound how stale a cache may be, both as a decision
@@ -2091,7 +2340,8 @@ where
 				  base_prices.entry(r.symbol.to_ascii_lowercase()).or_insert(r.price);
 			  }
 		  }
-		  let mut decisions: Vec<(EvmAddress, LiquidationDecision)> = Vec::new();
+		  // Per borrower: (pool, kind, ranked decisions).
+		  let mut candidates: Vec<(EvmAddress, InstanceKind, Vec<LiquidationDecision>)> = Vec::new();
 		  for inst in &instances {
 			  let Some(mm_cache) = inst.cached_mm.as_ref() else { continue };
 			  if !is_fresh(inst) {
@@ -2099,24 +2349,52 @@ where
 				  continue;
 			  }
 			  let mut mm = mm_cache.clone();
-			  for decision in apply_oracle_updates_and_decide(&task.cfg, &mut mm, &updates, &inst.cached_borrowers, &base_prices) {
-				  if let Some(mapped) =
-					  map_decision_collateral(&decision, inst.kind, &inst.atoken_map, inst.log_prefix.as_str())
+			  for options in apply_oracle_updates_and_decide(&task.cfg, &mut mm, &updates, &inst.cached_borrowers, &base_prices) {
+				  let mapped: Vec<LiquidationDecision> = options
+					  .iter()
+					  .filter_map(|d| map_decision_collateral(d, inst.kind, &inst.atoken_map, inst.log_prefix.as_str()))
+					  .map(|d| LiquidationDecision { valid_until, ..d })
+					  .collect();
+				  let Some(user) = mapped.first().map(|d| d.user) else { continue };
+				  // Same cooldown as the scan path — the fast path must not re-submit a
+				  // decision the previous block already handed to the pool.
+				  if submit_cooldown
+					  .get(&(mm.pool, user))
+					  .is_some_and(|until| best_number < *until)
 				  {
-					  // Same cooldown as the scan path — the fast path must not re-submit a
-					  // decision the previous block already handed to the pool. No dry run here:
-					  // this path exists to beat the block that carries the oracle update, and a
-					  // simulation would cost more than the whole decision.
-					  if submit_cooldown
-						  .get(&(mm.pool, mapped.user))
-						  .is_some_and(|until| best_number < *until)
-					  {
-						  continue;
-					  }
-					  decisions.push((mm.pool, mapped));
+					  continue;
 				  }
+				  candidates.push((mm.pool, inst.kind, mapped));
 			  }
 		  }
+
+		  // Routed off the last scan's snapshot when it is fresh; otherwise fetched now, and only
+		  // because a candidate exists. No dry run on this path: it runs against `best`, before the
+		  // pending oracle update applies, so every liquidation it enables would read as failing.
+		  if !candidates.is_empty()
+			  && cached_liquidity
+				  .as_ref()
+				  .is_none_or(|(at, _)| best_number.saturating_sub(*at) > MAX_FAST_PATH_CACHE_AGE_BLOCKS)
+		  {
+			  let log_prefix = task.cfg.log_prefix.as_str();
+			  cached_liquidity = routing::fetch_liquidity_state(
+				  client.runtime_api().deref(),
+				  best,
+				  storage_reader(&task.client, best, log_prefix),
+				  log_prefix,
+			  )
+			  .map(|state| (best_number, state));
+		  }
+		  let liquidity = cached_liquidity.as_ref().map(|(_, state)| state);
+		  let mut decisions: Vec<(EvmAddress, LiquidationDecision)> = candidates
+			  .into_iter()
+			  .filter_map(|(pool, kind, options)| {
+				  options
+					  .into_iter()
+					  .find_map(|d| routing::route_decision(kind, liquidity, d, task.cfg.log_prefix.as_str()).ok())
+					  .map(|d| (pool, d))
+			  })
+			  .collect();
 
 		  if decisions.is_empty() {
 			  log::debug!(target: LOG_TARGET, "{:?} run(): oracle fast-path — no borrower flips underwater on the pending price(s)", task.cfg.log_prefix);
@@ -2128,7 +2406,7 @@ where
 		  for (market_pool, decision) in decisions.iter().take(cap) {
 			  submit_cooldown.insert(
 				  (*market_pool, decision.user),
-				  best_number.saturating_add(SUBMIT_COOLDOWN_BLOCKS),
+				  best_number.saturating_add(submit_cooldown_blocks(valid_until)),
 			  );
 			  let _ = task.submit_liquidation(best, *market_pool, decision).await;
 		  }

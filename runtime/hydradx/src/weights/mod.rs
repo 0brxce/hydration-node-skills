@@ -1,6 +1,7 @@
 pub mod cumulus_pallet_parachain_system;
 pub mod cumulus_pallet_weight_reclaim;
 pub mod cumulus_pallet_xcmp_queue;
+pub mod evm_precompiles;
 pub mod frame_system;
 pub mod frame_system_extensions;
 pub mod orml_tokens;
@@ -15,8 +16,6 @@ pub mod pallet_collective_council;
 pub mod pallet_collective_technical_committee;
 pub mod pallet_conviction_voting;
 pub mod pallet_currencies;
-pub mod pallet_dca;
-pub mod pallet_democracy;
 pub mod pallet_dispatcher;
 pub mod pallet_dispenser;
 pub mod pallet_duster;

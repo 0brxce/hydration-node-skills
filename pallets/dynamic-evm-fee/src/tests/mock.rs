@@ -241,11 +241,13 @@ impl pallet_currencies::Config for Test {
 	type GetNativeCurrencyId = HdxAssetId;
 	type RegistryInspect = MockBoundErc20<Test>;
 	type EgressHandler = pallet_currencies::MockEgressHandler<Test>;
+	type BoundErc20TransferMaxWeight = ();
 	type WeightInfo = ();
 }
 
 impl pallet_parameters::Config for Test {
 	type AuthorityOrigin = frame_system::EnsureRoot<AccountId>;
+	type EmergencyOrigin = frame_system::EnsureRoot<AccountId>;
 }
 
 pub struct ExtBuilder {

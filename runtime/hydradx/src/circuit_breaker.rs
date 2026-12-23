@@ -1,14 +1,12 @@
 use super::*;
-use crate::assets::XykPaymentAssetSupport;
 use crate::types::TenMinutesOraclePrice;
-use hydradx_adapters::price::ConvertBalance;
 use hydradx_traits::circuit_breaker::{AssetWithdrawHandler, WithdrawFuseControl};
+use hydradx_traits::price::PriceProvider;
 use pallet_asset_registry::AssetType;
 use pallet_circuit_breaker::types::EgressOperationKind;
 use pallet_circuit_breaker::GlobalAssetCategory;
 use primitives::Balance;
 use sp_runtime::helpers_128bit::multiply_by_rational_with_rounding;
-use sp_runtime::traits::Convert;
 use sp_runtime::{DispatchResult, FixedPointNumber, FixedU128, Rounding};
 use sp_std::marker::PhantomData;
 
@@ -32,12 +30,10 @@ impl WithdrawCircuitBreaker {
 				multiply_by_rational_with_rounding(amount, FixedU128::DIV, price.into_inner(), Rounding::Up)
 			})
 			.or_else(|| {
-				ConvertBalance::<TenMinutesOraclePrice, XykPaymentAssetSupport, DotAssetId>::convert((
-					asset_id,
-					ref_currency,
-					amount,
-				))
-				.map(|(converted, _)| converted)
+				// Assets outside `AcceptedCurrencies` are valued over their on-chain route, so an asset
+				// with no route and no oracle data has no valuation and the operation is rejected.
+				let price = TenMinutesOraclePrice::get_price(ref_currency, asset_id)?;
+				multiply_by_rational_with_rounding(amount, price.n, price.d, Rounding::Up)
 			})
 			.ok_or_else(|| pallet_circuit_breaker::Error::<Runtime>::FailedToConvertAsset.into())
 	}
@@ -101,6 +97,22 @@ impl WithdrawCircuitBreaker {
 			buffered_withdraw,
 		)
 	}
+
+	/// Inside an XCM message, gate `amount_ref_currency` against `current + buffered` and buffer it.
+	/// Returns `false` when no message is being processed.
+	fn try_buffer_xcm_egress(amount_ref_currency: Balance) -> Result<bool, DispatchError> {
+		let Some(mut buffer) = pallet_circuit_breaker::XcmEgressBuffer::<Runtime>::get() else {
+			return Ok(false);
+		};
+
+		// Settlement runs after the message, when the funds have already left; the window must be
+		// enforced here, before they move.
+		pallet_circuit_breaker::Pallet::<Runtime>::ensure_xcm_withdraw_can_proceed(amount_ref_currency, buffer.0)?;
+
+		buffer.0 = buffer.0.saturating_add(amount_ref_currency);
+		pallet_circuit_breaker::XcmEgressBuffer::<Runtime>::put(buffer);
+		Ok(true)
+	}
 }
 
 pub struct OnWithdrawHook;
@@ -116,10 +128,7 @@ impl orml_traits::Handler<(AssetId, Balance)> for OnWithdrawHook {
 
 		let amount_ref_currency = WithdrawCircuitBreaker::convert_to_hdx(*asset_id, *amount)?;
 
-		if let Some(mut buffer) = pallet_circuit_breaker::XcmEgressBuffer::<Runtime>::get() {
-			buffer.0 = buffer.0.saturating_add(amount_ref_currency);
-			pallet_circuit_breaker::XcmEgressBuffer::<Runtime>::put(buffer);
-
+		if WithdrawCircuitBreaker::try_buffer_xcm_egress(amount_ref_currency)? {
 			return Ok(());
 		}
 
@@ -142,7 +151,9 @@ impl orml_traits::currency::OnTransfer<AccountId, AssetId, Balance> for OnTransf
 		if WithdrawCircuitBreaker::should_account_withdraw_operation(asset_id, EgressOperationKind::Transfer, Some(to))
 		{
 			let amount_ref_currency = try_convert()?;
-			pallet_circuit_breaker::Pallet::<Runtime>::note_egress(amount_ref_currency)?;
+			if !WithdrawCircuitBreaker::try_buffer_xcm_egress(amount_ref_currency)? {
+				pallet_circuit_breaker::Pallet::<Runtime>::note_egress(amount_ref_currency)?;
+			}
 		}
 
 		// Ingress: transfer FROM an egress account, only for Local assets

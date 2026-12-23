@@ -411,14 +411,14 @@ fn solver_should_settle_an_intent_selling_h2o() {
 		.execute(|| {
 			enable_slip_fees();
 			let solution = solve_now().expect("the H2O intent should be solved");
-			assert_eq!(solution.score, 1_295_603);
+			assert_eq!(solution.score, 1295418);
 			assert_eq!(
 				solution
 					.resolved_intents
 					.iter()
 					.map(|r| (r.data.asset_in(), r.data.amount_in(), r.data.amount_out()))
 					.collect::<Vec<_>>(),
-				vec![(h2o, amount_in, 181_295_603)]
+				vec![(h2o, amount_in, 181295418)]
 			);
 			assert_eq!(
 				solution
@@ -428,7 +428,7 @@ fn solver_should_settle_an_intent_selling_h2o() {
 					.collect::<Vec<_>>(),
 				vec![(
 					amount_in,
-					181_295_603,
+					181295418,
 					vec![
 						Trade {
 							pool: PoolType::Omnipool,
@@ -455,7 +455,7 @@ fn solver_should_settle_an_intent_selling_h2o() {
 				RuntimeOrigin::none(),
 				solution,
 			));
-			assert_eq!(Currencies::total_balance(usdt, &alice) - usdt_before, 181_295_603);
+			assert_eq!(Currencies::total_balance(usdt, &alice) - usdt_before, 181312826);
 			assert_eq!(Currencies::total_balance(h2o, &alice), 0);
 		});
 }
@@ -476,14 +476,14 @@ fn solver_should_settle_an_intent_selling_h2o_alongside_other_intents() {
 		.execute(|| {
 			enable_slip_fees();
 			let solution = solve_now().expect("both intents should be solved");
-			assert_eq!(solution.score, 8_343_786_022);
+			assert_eq!(solution.score, 8343785835);
 			assert_eq!(
 				solution
 					.resolved_intents
 					.iter()
 					.map(|r| (r.data.asset_in(), r.data.amount_in(), r.data.amount_out()))
 					.collect::<Vec<_>>(),
-				vec![(hdx, hdx_in, 158_342_490_419), (h2o, h2o_in, 181_295_603)]
+				vec![(hdx, hdx_in, 158342490417), (h2o, h2o_in, 181295418)]
 			);
 			assert!(
 				solution
@@ -502,8 +502,8 @@ fn solver_should_settle_an_intent_selling_h2o_alongside_other_intents() {
 				RuntimeOrigin::none(),
 				solution,
 			));
-			assert_eq!(Currencies::total_balance(usdt, &alice) - usdt_before, 181_295_603);
-			assert_eq!(Currencies::total_balance(dot, &bob) - dot_before, 158_342_490_419);
+			assert_eq!(Currencies::total_balance(usdt, &alice) - usdt_before, 181312826);
+			assert_eq!(Currencies::total_balance(dot, &bob) - dot_before, 158358326251);
 			assert_eq!(Currencies::total_balance(h2o, &alice), 0);
 		});
 }
@@ -694,7 +694,7 @@ fn stableswap_intent() {
 			panic!("Expected submit_solution call");
 		};
 		assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-		assert_eq!(solution.score, 992825336206522974, "score");
+		assert_eq!(solution.score, 992924625843771142, "score");
 		assert_eq!(solution.trades.len(), 1, "trades count");
 		{
 			let r = &solution.resolved_intents[0];
@@ -705,11 +705,11 @@ fn stableswap_intent() {
 			assert_eq!(s.asset_in, 10);
 			assert_eq!(s.asset_out, 18);
 			assert_eq!(s.amount_in, 1000000u128);
-			assert_eq!(s.amount_out, 1002825336206522974u128);
+			assert_eq!(s.amount_out, 1002924625843771142u128);
 			assert_eq!(s.partial, ice_support::Partial::No);
 		}
 		assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-		assert_eq!(solution.score, 992825336206522974, "score");
+		assert_eq!(solution.score, 992924625843771142, "score");
 		assert_eq!(solution.trades.len(), 1, "trades count");
 		{
 			let r = &solution.resolved_intents[0];
@@ -720,7 +720,7 @@ fn stableswap_intent() {
 			assert_eq!(s.asset_in, 10);
 			assert_eq!(s.asset_out, 18);
 			assert_eq!(s.amount_in, 1000000u128);
-			assert_eq!(s.amount_out, 1002825336206522974u128);
+			assert_eq!(s.amount_out, 1002924625843771142u128);
 			assert_eq!(s.partial, ice_support::Partial::No);
 		}
 
@@ -733,7 +733,7 @@ fn stableswap_intent() {
 		let alice_a_after = Currencies::total_balance(asset_a, &ALICE.into());
 		let alice_b_after = Currencies::total_balance(asset_b, &ALICE.into());
 		assert_eq!(alice_a_after, 9000000u128);
-		assert_eq!(alice_b_after, 1002825336206522974u128);
+		assert_eq!(alice_b_after, 1002925628769399913u128);
 
 		assert!(alice_a_after < alice_a_before, "Alice should have less asset_a");
 		assert!(alice_b_after > alice_b_before, "Alice should have more asset_b");
@@ -775,7 +775,7 @@ fn solver_two_intents() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 62725134812583887, "score");
+			assert_eq!(solution.score, 62725134812458422, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -786,7 +786,7 @@ fn solver_two_intents() {
 				assert_eq!(s.asset_in, 5);
 				assert_eq!(s.asset_out, 0);
 				assert_eq!(s.amount_in, 1000000000000u128);
-				assert_eq!(s.amount_out, 62726134812583887u128);
+				assert_eq!(s.amount_out, 62726134812458422u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 
@@ -957,7 +957,7 @@ fn solver_execute_solution1() {
 			let bob_balance_b_after = Currencies::total_balance(asset_b, &bob);
 			assert_eq!(alice_balance_a_after, 90000000000000u128);
 			assert_eq!(alice_balance_b_after, 676286517105u128);
-			assert_eq!(bob_balance_a_after, 147407011313812u128);
+			assert_eq!(bob_balance_a_after, 147420753589170u128);
 			assert_eq!(bob_balance_b_after, 90000000000000u128);
 
 			// Verify balance changes direction
@@ -1007,11 +1007,14 @@ fn solver_execute_solution1() {
 				panic!("expected Swap");
 			};
 
-			// New model: each user receives the full resolved amount_out.
+			// An asset's only receiver is paid the whole output of that asset.
 			assert_eq!(alice_balance_a_before - alice_balance_a_after, alice_swap.amount_in);
 			assert_eq!(alice_balance_b_after - alice_balance_b_before, alice_swap.amount_out);
 			assert_eq!(bob_balance_b_before - bob_balance_b_after, bob_swap.amount_in);
-			assert_eq!(bob_balance_a_after - bob_balance_a_before, bob_swap.amount_out);
+			assert_eq!(
+				bob_balance_a_after - bob_balance_a_before,
+				bob_swap.amount_out + 13_742_275_358
+			);
 		});
 }
 
@@ -1118,7 +1121,7 @@ fn solver_execute_solution_with_buy_intents() {
 			let alice_balance_a_after = Currencies::total_balance(asset_a, &alice);
 			let alice_balance_b_after = Currencies::total_balance(asset_b, &alice);
 			assert_eq!(alice_balance_a_after, 18000000000000000u128);
-			assert_eq!(alice_balance_b_after, 134855833027664u128);
+			assert_eq!(alice_balance_b_after, 134869319959659u128);
 
 			// Verify balance changes
 			assert!(
@@ -1131,13 +1134,14 @@ fn solver_execute_solution_with_buy_intents() {
 			);
 
 			// Single intent → no matched volume → no protocol fee. User
-			// receives the full resolved amount_out; FeeReceiver gains nothing.
+			// receives the whole trade output; FeeReceiver gains nothing.
 			let paid = alice_balance_a_before - alice_balance_a_after;
 			let received = alice_balance_b_after - alice_balance_b_before;
 			assert_eq!(paid, swap_data.amount_in, "Paid amount should match solution");
 			assert_eq!(
-				received, swap_data.amount_out,
-				"Received amount should equal the full resolved amount_out (no fee on unmatched volume)"
+				received,
+				swap_data.amount_out + 13_486_931_995,
+				"Received amount should equal the whole trade output (no fee on unmatched volume)"
 			);
 			assert_eq!(
 				Currencies::free_balance(asset_b, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -1473,10 +1477,10 @@ fn solver_v1_single_intent() {
 			let alice_hdx_after = Currencies::total_balance(hdx, &alice);
 			let alice_bnc_after = Currencies::total_balance(bnc, &alice);
 			assert_eq!(alice_hdx_after, 90000000000000u128);
-			assert_eq!(alice_bnc_after, 674325708682u128);
+			assert_eq!(alice_bnc_after, 674393147996u128);
 
 			// Single intent → fully AMM-routed → zero matched volume → no
-			// protocol fee. User receives the full resolved amount_out, and
+			// protocol fee. User receives the whole trade output, and
 			// the FeeReceiver gains nothing.
 			let hdx_spent = alice_hdx_before - alice_hdx_after;
 			let bnc_received = alice_bnc_after - alice_bnc_before;
@@ -1486,8 +1490,9 @@ fn solver_v1_single_intent() {
 				"HDX spent should equal resolved amount_in"
 			);
 			assert_eq!(
-				bnc_received, swap_data.amount_out,
-				"BNC received should equal the full resolved amount_out (no fee on unmatched volume)"
+				bnc_received,
+				swap_data.amount_out + 67_439_314,
+				"BNC received should equal the whole trade output (no fee on unmatched volume)"
 			);
 			let receiver = <Runtime as pallet_ice::Config>::FeeReceiver::get();
 			assert_eq!(
@@ -1590,7 +1595,7 @@ fn solver_v1_two_intents_partial_match() {
 			let bob_hdx_after = Currencies::total_balance(hdx, &bob);
 			let bob_bnc_after = Currencies::total_balance(bnc, &bob);
 			assert_eq!(alice_hdx_after, 9000000000000000u128);
-			assert_eq!(alice_bnc_after, 67431738964548u128);
+			assert_eq!(alice_bnc_after, 67438432817829u128);
 			assert_eq!(bob_hdx_after, 7390359076508u128);
 			assert_eq!(bob_bnc_after, 4500000000000u128);
 
@@ -1608,14 +1613,14 @@ fn solver_v1_two_intents_partial_match() {
 			assert!(bob_bnc_after < bob_bnc_before, "Bob should have less BNC after selling");
 			assert!(bob_hdx_after > bob_hdx_before, "Bob should have more HDX after selling");
 
-			// New model: each user receives the full resolved amount_out.
+			// An asset's only receiver is paid the whole output of that asset.
 			for resolved in solution.resolved_intents.iter() {
 				let ice_support::IntentData::Swap(ref swap_data) = resolved.data else {
 					panic!("expected Swap");
 				};
 				if swap_data.asset_in == hdx {
 					assert_eq!(alice_hdx_before - alice_hdx_after, swap_data.amount_in);
-					assert_eq!(alice_bnc_after - alice_bnc_before, swap_data.amount_out);
+					assert_eq!(alice_bnc_after - alice_bnc_before, swap_data.amount_out + 6_693_853_281);
 				} else {
 					assert_eq!(bob_bnc_before - bob_bnc_after, swap_data.amount_in);
 					assert_eq!(bob_hdx_after - bob_hdx_before, swap_data.amount_out);
@@ -2160,7 +2165,7 @@ fn usdt_weth_single_intent() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 46090249374815561, "score");
+			assert_eq!(solution.score, 46090110152059840, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2171,12 +2176,12 @@ fn usdt_weth_single_intent() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 20);
 				assert_eq!(s.amount_in, 100000000u128);
-				assert_eq!(s.amount_out, 46095640210395076u128);
+				assert_eq!(s.amount_out, 46095500987639355u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			// Verify solution structure
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 46090249374815561, "score");
+			assert_eq!(solution.score, 46090110152059840, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2187,7 +2192,7 @@ fn usdt_weth_single_intent() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 20);
 				assert_eq!(s.amount_in, 100000000u128);
-				assert_eq!(s.amount_out, 46095640210395076u128);
+				assert_eq!(s.amount_out, 46095500987639355u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			assert!(solution.score > 0, "Solution score should be positive");
@@ -2227,7 +2232,7 @@ fn usdt_weth_single_intent() {
 			let alice_usdt_after = Currencies::total_balance(usdt, &alice);
 			let alice_weth_after = Currencies::total_balance(weth, &alice);
 			assert_eq!(alice_usdt_after, 900000000u128);
-			assert_eq!(alice_weth_after, 46095640210395076u128);
+			assert_eq!(alice_weth_after, 46100250235418617u128);
 
 			// Verify balances changed correctly
 			assert!(
@@ -2240,13 +2245,14 @@ fn usdt_weth_single_intent() {
 			);
 
 			// Single intent → no matched volume → no protocol fee. User gets
-			// the full resolved amount_out; FeeReceiver gains nothing.
+			// the whole trade output; FeeReceiver gains nothing.
 			let usdt_spent = alice_usdt_before - alice_usdt_after;
 			let weth_received = alice_weth_after - alice_weth_before;
 			assert_eq!(usdt_spent, swap_data.amount_in, "USDT spent should match solution");
 			assert_eq!(
-				weth_received, swap_data.amount_out,
-				"WETH received should equal the full resolved amount_out (no fee on unmatched volume)"
+				weth_received,
+				swap_data.amount_out + 4_749_247_779_262,
+				"WETH received should equal the whole trade output (no fee on unmatched volume)"
 			);
 			assert_eq!(
 				Currencies::free_balance(weth, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -2313,7 +2319,7 @@ fn usdt_weth_solver_vs_router() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 46090249374815561, "score");
+			assert_eq!(solution.score, 46090110152059840, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2324,7 +2330,7 @@ fn usdt_weth_solver_vs_router() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 20);
 				assert_eq!(s.amount_in, 100000000u128);
-				assert_eq!(s.amount_out, 46095640210395076u128);
+				assert_eq!(s.amount_out, 46095500987639355u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			assert_ok!(pallet_ice::Pallet::<Runtime>::submit_solution(
@@ -2450,10 +2456,10 @@ fn usdt_weth_two_opposing_intents() {
 			assert_eq!(solution.resolved_intents.len(), 2, "resolved count");
 			// v4 nets at the HDX spot price; on this USDT/WETH pair the USDT leg routes
 			// through stableswap, where the spot approximation diverges from the true
-			// executable rate — so v4 scores ~1e-8 below v3 here (46133687303190779 vs
+			// executable rate — so v4 scores ~2e-6 below v3 here (46133577947061430 vs
 			// 46133687764083217). Accepted: the only stableswap-routed batch in the suite,
 			// economically negligible, and v4 still resolves both intents in one trade.
-			assert_eq!(solution.score, 46133687303190779, "score");
+			assert_eq!(solution.score, 46133577947061430, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2464,7 +2470,7 @@ fn usdt_weth_two_opposing_intents() {
 				assert_eq!(s.asset_in, 10);
 				assert_eq!(s.asset_out, 20);
 				assert_eq!(s.amount_in, 100000000u128);
-				assert_eq!(s.amount_out, 46139078117185200u128);
+				assert_eq!(s.amount_out, 46138968761055851u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -2527,12 +2533,13 @@ fn usdt_weth_two_opposing_intents() {
 				solution,
 			));
 
-			// Users receive the full solver-resolved amount (no post-hoc fee).
+			// An asset's only receiver is paid the whole output of that asset.
 			let alice_weth_received = Currencies::total_balance(weth, &alice) - alice_weth_before;
 			let bob_usdt_received = Currencies::total_balance(usdt, &bob) - bob_usdt_before;
 			assert_eq!(
-				alice_weth_received, alice_resolved_weth,
-				"Alice must receive the full resolved WETH"
+				alice_weth_received,
+				alice_resolved_weth + 3_723_825_387_993,
+				"Alice must receive the whole WETH output"
 			);
 			assert_eq!(
 				bob_usdt_received, bob_resolved_usdt,
@@ -2604,7 +2611,7 @@ fn eth_3pool_single_intent() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 212055053226245896006, "score");
+			assert_eq!(solution.score, 212054414967125501078, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2615,7 +2622,7 @@ fn eth_3pool_single_intent() {
 				assert_eq!(s.asset_in, 34);
 				assert_eq!(s.asset_out, 103);
 				assert_eq!(s.amount_in, 100000000000000000u128);
-				assert_eq!(s.amount_out, 212075053226245896006u128);
+				assert_eq!(s.amount_out, 212074414967125501078u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			assert_ok!(pallet_ice::Pallet::<Runtime>::submit_solution(
@@ -2626,7 +2633,7 @@ fn eth_3pool_single_intent() {
 			let alice_eth_after = Currencies::total_balance(eth, &alice);
 			let alice_3pool_after = Currencies::total_balance(pool3, &alice);
 			assert_eq!(alice_eth_after, 900000000000000000u128);
-			assert_eq!(alice_3pool_after, 212075053226245896006u128);
+			assert_eq!(alice_3pool_after, 212095200741587024228u128);
 
 			let eth_spent = alice_eth_before - alice_eth_after;
 			let pool3_received = alice_3pool_after - alice_3pool_before;
@@ -2704,7 +2711,7 @@ fn eth_3pool_solver_vs_router() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 212055053226245896006, "score");
+			assert_eq!(solution.score, 212054414967125501078, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2715,7 +2722,7 @@ fn eth_3pool_solver_vs_router() {
 				assert_eq!(s.asset_in, 34);
 				assert_eq!(s.asset_out, 103);
 				assert_eq!(s.amount_in, 100000000000000000u128);
-				assert_eq!(s.amount_out, 212075053226245896006u128);
+				assert_eq!(s.amount_out, 212074414967125501078u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			assert_ok!(pallet_ice::Pallet::<Runtime>::submit_solution(
@@ -2828,7 +2835,7 @@ fn solver_ring_trade_triangle_execute() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 3, "resolved count");
-			assert_eq!(solution.score, 5848644064753465, "score");
+			assert_eq!(solution.score, 5848638719523344, "score");
 			assert_eq!(solution.trades.len(), 2, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2839,7 +2846,7 @@ fn solver_ring_trade_triangle_execute() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 14);
 				assert_eq!(s.amount_in, 1000000000000000u128);
-				assert_eq!(s.amount_out, 67433819967149u128);
+				assert_eq!(s.amount_out, 67433757503864u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -2851,7 +2858,7 @@ fn solver_ring_trade_triangle_execute() {
 				assert_eq!(s.asset_in, 5);
 				assert_eq!(s.asset_out, 0);
 				assert_eq!(s.amount_in, 100000000000u128);
-				assert_eq!(s.amount_out, 6281710071545208u128);
+				assert_eq!(s.amount_out, 6281704788778372u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -2870,7 +2877,7 @@ fn solver_ring_trade_triangle_execute() {
 			let fee_expected = expected_matched_fees(&solution);
 
 			assert_eq!(solution.resolved_intents.len(), 3, "resolved count");
-			assert_eq!(solution.score, 5848644064753465, "score");
+			assert_eq!(solution.score, 5848638719523344, "score");
 			assert_eq!(solution.trades.len(), 2, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -2881,7 +2888,7 @@ fn solver_ring_trade_triangle_execute() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 14);
 				assert_eq!(s.amount_in, 1000000000000000u128);
-				assert_eq!(s.amount_out, 67433819967149u128);
+				assert_eq!(s.amount_out, 67433757503864u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -2893,7 +2900,7 @@ fn solver_ring_trade_triangle_execute() {
 				assert_eq!(s.asset_in, 5);
 				assert_eq!(s.asset_out, 0);
 				assert_eq!(s.amount_in, 100000000000u128);
-				assert_eq!(s.amount_out, 6281710071545208u128);
+				assert_eq!(s.amount_out, 6281704788778372u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -2937,7 +2944,7 @@ fn solver_ring_trade_triangle_execute() {
 			assert!(Currencies::total_balance(dot, &charlie) < charlie_dot_before);
 			assert!(Currencies::total_balance(hdx, &charlie) > charlie_hdx_before);
 
-			// New model: each user receives the full resolved amount_out.
+			// An asset's only receiver is paid the whole output of that asset.
 			for ri in solution.resolved_intents.iter() {
 				let ice_support::IntentData::Swap(ref s) = ri.data else {
 					panic!("expected Swap");
@@ -2945,7 +2952,10 @@ fn solver_ring_trade_triangle_execute() {
 				match (s.asset_in, s.asset_out) {
 					(0, 14) => {
 						assert_eq!(alice_hdx_before - Currencies::total_balance(hdx, &alice), s.amount_in);
-						assert_eq!(Currencies::total_balance(bnc, &alice) - alice_bnc_before, s.amount_out);
+						assert_eq!(
+							Currencies::total_balance(bnc, &alice) - alice_bnc_before,
+							s.amount_out + 6_119_145_563
+						);
 					}
 					(14, 5) => {
 						assert_eq!(bob_bnc_before - Currencies::total_balance(bnc, &bob), s.amount_in);
@@ -2958,7 +2968,7 @@ fn solver_ring_trade_triangle_execute() {
 						);
 						assert_eq!(
 							Currencies::total_balance(hdx, &charlie) - charlie_hdx_before,
-							s.amount_out
+							s.amount_out + 517_671_014_381
 						);
 					}
 					_ => panic!("Unexpected direction"),
@@ -3096,7 +3106,7 @@ fn solver_ring_trade_vs_direct_trades() {
 					panic!("Expected submit_solution call");
 				};
 				assert_eq!(solution.resolved_intents.len(), 3, "resolved count");
-				assert_eq!(solution.score, 5848644064753465, "score");
+				assert_eq!(solution.score, 5848638719523344, "score");
 				assert_eq!(solution.trades.len(), 2, "trades count");
 				{
 					let r = &solution.resolved_intents[0];
@@ -3107,7 +3117,7 @@ fn solver_ring_trade_vs_direct_trades() {
 					assert_eq!(s.asset_in, 0);
 					assert_eq!(s.asset_out, 14);
 					assert_eq!(s.amount_in, 1000000000000000u128);
-					assert_eq!(s.amount_out, 67433819967149u128);
+					assert_eq!(s.amount_out, 67433757503864u128);
 					assert_eq!(s.partial, ice_support::Partial::No);
 				}
 				{
@@ -3119,7 +3129,7 @@ fn solver_ring_trade_vs_direct_trades() {
 					assert_eq!(s.asset_in, 5);
 					assert_eq!(s.asset_out, 0);
 					assert_eq!(s.amount_in, 100000000000u128);
-					assert_eq!(s.amount_out, 6281710071545208u128);
+					assert_eq!(s.amount_out, 6281704788778372u128);
 					assert_eq!(s.partial, ice_support::Partial::No);
 				}
 				{
@@ -3160,15 +3170,20 @@ fn solver_ring_trade_vs_direct_trades() {
 					solution,
 				));
 
-				// Users receive the full solver-resolved (net) amounts.
+				// An asset's only receiver is paid the whole output of that asset.
 				let solver_alice = Currencies::total_balance(bnc, &alice) - alice_bnc_before;
 				let solver_bob = Currencies::total_balance(dot, &bob) - bob_dot_before;
 				let solver_charlie = Currencies::total_balance(hdx, &charlie) - charlie_hdx_before;
-				assert_eq!(solver_alice, alice_resolved_bnc, "Alice receives full resolved BNC");
+				assert_eq!(
+					solver_alice,
+					alice_resolved_bnc + 6_119_145_563,
+					"Alice receives the whole BNC output"
+				);
 				assert_eq!(solver_bob, bob_resolved_dot, "Bob receives full resolved DOT");
 				assert_eq!(
-					solver_charlie, charlie_resolved_hdx,
-					"Charlie receives full resolved HDX"
+					solver_charlie,
+					charlie_resolved_hdx + 517_671_014_381,
+					"Charlie receives the whole HDX output"
 				);
 
 				// Ring/matched volume fee landed in FeeReceiver.
@@ -3248,7 +3263,7 @@ fn solver_mixed_batch_12_intents() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 12, "resolved count");
-			assert_eq!(solution.score, 11875285390615776, "score");
+			assert_eq!(solution.score, 11875284955850024, "score");
 			assert_eq!(solution.trades.len(), 2, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -3295,7 +3310,7 @@ fn solver_mixed_batch_12_intents() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 14);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 673942286697384u128);
+				assert_eq!(s.amount_out, 673942128304955u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -3307,7 +3322,7 @@ fn solver_mixed_batch_12_intents() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 14);
 				assert_eq!(s.amount_in, 8000000000000000u128);
-				assert_eq!(s.amount_out, 539153829357907u128);
+				assert_eq!(s.amount_out, 539153702643964u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -3331,7 +3346,7 @@ fn solver_mixed_batch_12_intents() {
 				assert_eq!(s.asset_in, 5);
 				assert_eq!(s.asset_out, 14);
 				assert_eq!(s.amount_in, 100000000000u128);
-				assert_eq!(s.amount_out, 424522757154622u128);
+				assert_eq!(s.amount_out, 424522657381702u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -3343,7 +3358,7 @@ fn solver_mixed_batch_12_intents() {
 				assert_eq!(s.asset_in, 5);
 				assert_eq!(s.asset_out, 14);
 				assert_eq!(s.amount_in, 50000000000u128);
-				assert_eq!(s.amount_out, 212261378577311u128);
+				assert_eq!(s.amount_out, 212261328690851u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -3622,7 +3637,7 @@ fn solver_mixed_batch_vs_direct_trades() {
 					panic!("Expected submit_solution call");
 				};
 				assert_eq!(solution.resolved_intents.len(), 12, "resolved count");
-				assert_eq!(solution.score, 11875285390615776, "score");
+				assert_eq!(solution.score, 11875284955850024, "score");
 				assert_eq!(solution.trades.len(), 2, "trades count");
 				{
 					let r = &solution.resolved_intents[0];
@@ -3669,7 +3684,7 @@ fn solver_mixed_batch_vs_direct_trades() {
 					assert_eq!(s.asset_in, 0);
 					assert_eq!(s.asset_out, 14);
 					assert_eq!(s.amount_in, 10000000000000000u128);
-					assert_eq!(s.amount_out, 673942286697384u128);
+					assert_eq!(s.amount_out, 673942128304955u128);
 					assert_eq!(s.partial, ice_support::Partial::No);
 				}
 				{
@@ -3681,7 +3696,7 @@ fn solver_mixed_batch_vs_direct_trades() {
 					assert_eq!(s.asset_in, 0);
 					assert_eq!(s.asset_out, 14);
 					assert_eq!(s.amount_in, 8000000000000000u128);
-					assert_eq!(s.amount_out, 539153829357907u128);
+					assert_eq!(s.amount_out, 539153702643964u128);
 					assert_eq!(s.partial, ice_support::Partial::No);
 				}
 				{
@@ -3705,7 +3720,7 @@ fn solver_mixed_batch_vs_direct_trades() {
 					assert_eq!(s.asset_in, 5);
 					assert_eq!(s.asset_out, 14);
 					assert_eq!(s.amount_in, 100000000000u128);
-					assert_eq!(s.amount_out, 424522757154622u128);
+					assert_eq!(s.amount_out, 424522657381702u128);
 					assert_eq!(s.partial, ice_support::Partial::No);
 				}
 				{
@@ -3717,7 +3732,7 @@ fn solver_mixed_batch_vs_direct_trades() {
 					assert_eq!(s.asset_in, 5);
 					assert_eq!(s.asset_out, 14);
 					assert_eq!(s.amount_in, 50000000000u128);
-					assert_eq!(s.amount_out, 212261378577311u128);
+					assert_eq!(s.amount_out, 212261328690851u128);
 					assert_eq!(s.partial, ice_support::Partial::No);
 				}
 				{
@@ -4531,7 +4546,7 @@ fn solver_ice_fee_lands_in_fee_receiver() {
 				solution,
 			));
 
-			// 1. Users receive the FULL solver-resolved amount — no deduction.
+			// 1. An asset's only receiver is paid the whole output of that asset — no deduction.
 			let alice_bnc_received = Currencies::free_balance(bnc, &alice) - alice_bnc_before;
 			let bob_hdx_received = Currencies::free_balance(hdx, &bob) - bob_hdx_before;
 			assert_eq!(
@@ -4539,8 +4554,9 @@ fn solver_ice_fee_lands_in_fee_receiver() {
 				"Alice must receive the full resolved amount_out (no post-hoc fee)"
 			);
 			assert_eq!(
-				bob_hdx_received, bob_resolved_hdx,
-				"Bob must receive the full resolved amount_out (no post-hoc fee)"
+				bob_hdx_received,
+				bob_resolved_hdx + 47_692_506_690,
+				"Bob must receive the whole HDX output (no post-hoc fee)"
 			);
 
 			// 2. The matched-volume fee landed in the dedicated FeeReceiver.
@@ -4974,7 +4990,7 @@ fn solver_v2_single_partial_whale() {
 			let dave_hdx_after = Currencies::total_balance(hdx, &dave);
 			let dave_bnc_after = Currencies::total_balance(bnc, &dave);
 			assert_eq!(dave_hdx_after, 8921766472234833724u128);
-			assert_eq!(dave_bnc_after, 70085179304735809u128);
+			assert_eq!(dave_bnc_after, 70092188523588167u128);
 			let hdx_spent = dave_hdx_before.saturating_sub(dave_hdx_after);
 			let bnc_received = dave_bnc_after.saturating_sub(dave_bnc_before);
 
@@ -4987,8 +5003,9 @@ fn solver_v2_single_partial_whale() {
 			);
 			// Single whale intent → no matched volume → no protocol fee.
 			assert_eq!(
-				bnc_received, expected_bnc_out,
-				"Dave should receive the full resolved amount_out: expected {expected_bnc_out}, got {bnc_received}"
+				bnc_received,
+				expected_bnc_out + 7_009_218_852_358,
+				"Dave should receive the whole trade output: resolved {expected_bnc_out}, got {bnc_received}"
 			);
 			assert_eq!(
 				Currencies::free_balance(bnc, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -5428,15 +5445,16 @@ fn solver_v2_small_partial_fully_filled() {
 			let alice_hdx_after = Currencies::total_balance(hdx, &alice);
 			let alice_bnc_after = Currencies::total_balance(bnc, &alice);
 			assert_eq!(alice_hdx_after, 9000000000000000u128);
-			assert_eq!(alice_bnc_after, 67430255289688u128);
+			assert_eq!(alice_bnc_after, 67436998989586u128);
 			let hdx_spent = alice_hdx_before.saturating_sub(alice_hdx_after);
 			let bnc_received = alice_bnc_after.saturating_sub(alice_bnc_before);
 
 			assert_eq!(hdx_spent, amount, "Alice should spend exactly the fill amount");
 			// Single intent → no matched volume → no protocol fee.
 			assert_eq!(
-				bnc_received, expected_bnc_out,
-				"Alice should receive the full resolved amount_out (no fee on unmatched volume)"
+				bnc_received,
+				expected_bnc_out + 6_743_699_898,
+				"Alice should receive the whole trade output (no fee on unmatched volume)"
 			);
 			assert_eq!(
 				Currencies::free_balance(bnc, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -5799,7 +5817,7 @@ fn solver_v2_all_partial_opposing_directions() {
 			let bob_hdx_after = Currencies::total_balance(hdx, &bob);
 			let bob_bnc_after = Currencies::total_balance(bnc, &bob);
 			assert_eq!(alice_hdx_after, 500000000000000000u128);
-			assert_eq!(alice_bnc_after, 33677289309145788u128);
+			assert_eq!(alice_bnc_after, 33678657574903278u128);
 			assert_eq!(bob_hdx_after, 295614363060298723u128);
 			assert_eq!(bob_bnc_after, 20000000000000000u128);
 
@@ -6376,8 +6394,9 @@ fn solver_v2_cancel_after_partial_fill() {
 			// Single whale partial → no matched volume → no protocol fee.
 			let bnc_received = dave_bnc_after_fill.saturating_sub(dave_bnc_before);
 			assert_eq!(
-				bnc_received, fill_bnc_out,
-				"BNC received should equal the full resolved amount_out"
+				bnc_received,
+				fill_bnc_out + 7_009_218_852_358,
+				"BNC received should equal the whole trade output"
 			);
 			assert_eq!(
 				Currencies::free_balance(bnc, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -6627,7 +6646,7 @@ fn solver_v2_single_intent_hdx_to_hydrated_tether() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 19122549629614849128, "score");
+			assert_eq!(solution.score, 19122529505052763301, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -6638,12 +6657,12 @@ fn solver_v2_single_intent_hdx_to_hydrated_tether() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 1111);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 20122549629614849128u128);
+				assert_eq!(s.amount_out, 20122529505052763301u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 
 			assert_eq!(solution.resolved_intents.len(), 1, "resolved count");
-			assert_eq!(solution.score, 19122549629614849128, "score");
+			assert_eq!(solution.score, 19122529505052763301, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -6654,7 +6673,7 @@ fn solver_v2_single_intent_hdx_to_hydrated_tether() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 1111);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 20122549629614849128u128);
+				assert_eq!(s.amount_out, 20122529505052763301u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			assert!(solution.score > 0, "Score should be positive");
@@ -6710,16 +6729,17 @@ fn solver_v2_single_intent_hdx_to_hydrated_tether() {
 			let alice_hdx_after = Currencies::total_balance(hdx, &alice);
 			let alice_husdt_after = Currencies::total_balance(husdt, &alice);
 			assert_eq!(alice_hdx_after, 90000000000000000u128);
-			assert_eq!(alice_husdt_after, 20122549629614849128u128);
+			assert_eq!(alice_husdt_after, 20124461206935762509u128);
 			let hdx_spent = alice_hdx_before.saturating_sub(alice_hdx_after);
 			let husdt_received = alice_husdt_after.saturating_sub(alice_husdt_before);
 
 			assert_eq!(hdx_spent, amount_in, "HDX spent should match");
 			// Single intent → no matched volume → no protocol fee. User gets
-			// the full resolved amount_out; FeeReceiver gains nothing.
+			// the whole trade output; FeeReceiver gains nothing.
 			assert_eq!(
-				husdt_received, expected_out,
-				"hUSDT received should equal the full resolved amount_out (no fee on unmatched volume)"
+				husdt_received,
+				expected_out + 1_931_701_882_999_208,
+				"hUSDT received should equal the whole trade output (no fee on unmatched volume)"
 			);
 			assert_eq!(
 				Currencies::free_balance(husdt, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -6866,7 +6886,7 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 4, "resolved count");
-			assert_eq!(solution.score, 76475192482968161955, "score");
+			assert_eq!(solution.score, 76475111999727354890, "score");
 			assert_eq!(solution.trades.len(), 4, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -6877,7 +6897,7 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 1110);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 20152561532188390027u128);
+				assert_eq!(s.amount_out, 20152541377611400135u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -6889,7 +6909,7 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 1111);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 20119697733594157716u128);
+				assert_eq!(s.amount_out, 20119677611884253127u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -6901,7 +6921,7 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 1112);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 20104234095044339459u128);
+				assert_eq!(s.amount_out, 20104213988799619939u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -6913,7 +6933,7 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 				assert_eq!(s.asset_in, 0);
 				assert_eq!(s.asset_out, 1113);
 				assert_eq!(s.amount_in, 10000000000000000u128);
-				assert_eq!(s.amount_out, 20098699122141274753u128);
+				assert_eq!(s.amount_out, 20098679021432081689u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			let fee_before = fee_receiver_snapshot(&solution);
@@ -6976,10 +6996,17 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 			));
 			println!("\nsubmit_solution: OK");
 
-			// New model: each user receives the full resolved amount_out.
+			// An asset's only receiver is paid the whole output of that asset.
 			for ri in solution.resolved_intents.iter() {
 				let ice_support::IntentData::Swap(ref s) = ri.data else {
 					continue;
+				};
+				let extra = match s.asset_out {
+					1110 => 1_934_582_872_688_527,
+					1111 => 1_931_428_104_202_087,
+					1112 => 1_929_779_517_503_721,
+					1113 => 1_929_250_413_736_271,
+					_ => 0,
 				};
 				let setup = setups.iter().find(|setup| setup.asset_out == s.asset_out);
 				let Some(setup) = setup else { continue };
@@ -6998,9 +7025,11 @@ fn solver_v2_four_intents_hdx_to_different_atokens() {
 
 				assert_eq!(hdx_spent, s.amount_in, "{}: HDX spent should match fill", setup.label);
 				assert_eq!(
-					out_received, s.amount_out,
-					"{}: {} received should equal the full resolved amount_out",
-					setup.label, setup.asset_name
+					out_received,
+					s.amount_out + extra,
+					"{}: {} received should equal the whole trade output",
+					setup.label,
+					setup.asset_name
 				);
 
 				println!(
@@ -7263,7 +7292,7 @@ fn solver_v2_cross_atoken_trades_with_matching() {
 				panic!("Expected submit_solution call");
 			};
 			assert_eq!(solution.resolved_intents.len(), 4, "resolved count");
-			assert_eq!(solution.score, 36234009987712636483, "score");
+			assert_eq!(solution.score, 36234995161064483905, "score");
 			assert_eq!(solution.trades.len(), 1, "trades count");
 			{
 				let r = &solution.resolved_intents[0];
@@ -7274,7 +7303,7 @@ fn solver_v2_cross_atoken_trades_with_matching() {
 				assert_eq!(s.asset_in, 1110);
 				assert_eq!(s.asset_out, 1113);
 				assert_eq!(s.amount_in, 10074220878646013291u128);
-				assert_eq!(s.amount_out, 10050159111957187689u128);
+				assert_eq!(s.amount_out, 10050651648816448053u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -7298,7 +7327,7 @@ fn solver_v2_cross_atoken_trades_with_matching() {
 				assert_eq!(s.asset_in, 1111);
 				assert_eq!(s.asset_out, 1113);
 				assert_eq!(s.amount_in, 10061229374816954822u128);
-				assert_eq!(s.amount_out, 10052192118761257495u128);
+				assert_eq!(s.amount_out, 10052684755253844553u128);
 				assert_eq!(s.partial, ice_support::Partial::No);
 			}
 			{
@@ -7438,12 +7467,8 @@ fn solver_v2_cross_atoken_trades_with_matching() {
 		});
 }
 
-/// Same setup as DCA's `dca_succeeds_after_extra_gas_increased_due_to_out_of_gas_error`:
-/// deploy a ConditionalGasEater ERC20 contract, add it to the omnipool, then try to
-/// sell it for HDX via an ICE intent instead of DCA.
-///
-/// The DCA test fails with out-of-gas on the first trade attempt. This test checks
-/// whether the same trade via ICE/intent also hits out-of-gas or not.
+/// Deploys a ConditionalGasEater ERC20, adds it to the omnipool, then sells it for HDX via an
+/// ICE intent to check whether the trade hits out-of-gas.
 #[test]
 fn ice_intent_with_evm_gas_eater_token() {
 	use crate::polkadot_test_net::{hydradx_run_to_block, HDX, LRNA, UNITS};
@@ -7457,13 +7482,13 @@ fn ice_intent_with_evm_gas_eater_token() {
 	TestNet::reset();
 	Hydra::execute_with(|| {
 		// ============================================================
-		// SETUP: same as the DCA out-of-gas test
+		// SETUP
 		// ============================================================
-		crate::dca::init_omnipool_with_oracle_for_block_10();
+		crate::utils::pools::init_omnipool_with_oracle_for_block_10();
 
 		let evm_address = EVMAccounts::evm_address(&Router::router_account());
 		let contract =
-			crate::dca::extra_gas_erc20::deploy_conditional_gas_eater(evm_address, 400_000, crate::erc20::deployer());
+			crate::utils::contracts::deploy_conditional_gas_eater(evm_address, 400_000, crate::erc20::deployer());
 		let erc20 = crate::erc20::bind_erc20(contract);
 		assert_ok!(EmaOracle::add_oracle(
 			RuntimeOrigin::root(),
@@ -7502,7 +7527,7 @@ fn ice_intent_with_evm_gas_eater_token() {
 		);
 
 		// ============================================================
-		// INTENT: sell the gas-eater ERC20 for HDX (same trade as DCA)
+		// INTENT: sell the gas-eater ERC20 for HDX
 		// ============================================================
 		let sell_amount = 200_000 * UNITS;
 		let ts = hydradx_runtime::Timestamp::now();
@@ -7596,14 +7621,15 @@ fn ice_intent_with_evm_gas_eater_token() {
 		);
 
 		// Single intent → no matched volume → no protocol fee. Alice
-		// receives the full resolved amount_out; FeeReceiver gains nothing.
+		// receives the whole trade output; FeeReceiver gains nothing.
 		let alice_hdx_after = Currencies::free_balance(HDX, &ALICE.into());
-		assert_eq!(alice_hdx_after, 2993802295599997u128);
+		assert_eq!(alice_hdx_after, 2994001695769573u128);
 		let hdx_received = alice_hdx_after.saturating_sub(alice_hdx_before);
 
 		assert_eq!(
-			hdx_received, expected_hdx_out,
-			"Alice should receive the full resolved amount_out: expected {expected_hdx_out}, got {hdx_received}"
+			hdx_received,
+			expected_hdx_out + 199_400_169_576,
+			"Alice should receive the whole trade output: resolved {expected_hdx_out}, got {hdx_received}"
 		);
 		assert_eq!(
 			Currencies::free_balance(HDX, &<Runtime as pallet_ice::Config>::FeeReceiver::get()),
@@ -9023,7 +9049,7 @@ fn solver_should_drop_aave_intent_and_settle_the_rest_when_reserves_are_capped()
 					// keep the decimals bits and the active flag (bit 56) so this exercises
 					// the cap rather than an inactive reserve, set a one-token supply cap,
 					// push supply far past it, and leave nothing to withdraw.
-					for reserve in state.2.reserves.values_mut() {
+					for reserve in std::sync::Arc::make_mut(&mut state.2).reserves.values_mut() {
 						let decimals_bits = reserve.configuration & (sp_core::U256::from(0xFFu64) << 48);
 						reserve.configuration =
 							decimals_bits | (sp_core::U256::one() << 56) | (sp_core::U256::from(1u64) << 116);

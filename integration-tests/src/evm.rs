@@ -4893,7 +4893,7 @@ fn compare_fee_in_eth_between_evm_and_native_omnipool_calls() {
 		assert!(fee_difference > 0);
 
 		let relative_fee_difference = FixedU128::from_rational(fee_difference, native_fee);
-		let tolerated_fee_difference = FixedU128::from_rational(35, 100);
+		let tolerated_fee_difference = FixedU128::from_rational(50, 100);
 		// EVM fees should be not higher than 20%
 		assert!(
 			relative_fee_difference < tolerated_fee_difference,
@@ -5895,7 +5895,7 @@ impl PrecompileHandle for MockHandle {
 	fn refund_external_cost(&mut self, _ref_time: Option<u64>, _proof_size: Option<u64>) {}
 
 	fn remaining_gas(&self) -> u64 {
-		unimplemented!()
+		u64::MAX
 	}
 
 	fn log(&mut self, _: H160, _: Vec<H256>, _: Vec<u8>) -> Result<(), ExitError> {

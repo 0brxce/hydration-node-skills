@@ -245,6 +245,7 @@ impl pallet_currencies::Config for Test {
 	type GetNativeCurrencyId = HDXAssetId;
 	type RegistryInspect = MockBoundErc20<Test>;
 	type EgressHandler = pallet_currencies::MockEgressHandler<Test>;
+	type BoundErc20TransferMaxWeight = ();
 	type WeightInfo = ();
 }
 
@@ -273,7 +274,6 @@ impl pallet_asset_registry::Config for Test {
 	type StringLimit = RegistryStringLimit;
 	type MinStringLimit = MinRegistryStringLimit;
 	type SequentialIdStartAt = SequentialIdOffset;
-	type RegExternalWeightMultiplier = frame_support::traits::ConstU64<1>;
 	type RegisterAssetHook = ();
 	type WeightInfo = ();
 }
@@ -314,6 +314,7 @@ impl pallet_omnipool::Config for Test {
 	type MinWithdrawalFee = ();
 	type ExternalPriceOracle = WithdrawFeePriceOracle;
 	type Fee = FeeProvider;
+	type BaseFeeOnly = frame_support::traits::Nothing;
 	type BurnProtocolFee = BurnFee;
 }
 

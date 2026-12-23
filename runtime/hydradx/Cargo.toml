@@ -1,6 +1,6 @@
 [package]
 name = "hydradx-runtime"
-version = "451.0.0"
+version = "465.0.0"
 authors = ["GalacticCouncil"]
 edition = "2021"
 license = "Apache 2.0"
@@ -35,7 +35,6 @@ pallet-genesis-history = { workspace = true }
 pallet-omnipool = { workspace = true }
 pallet-circuit-breaker = { workspace = true }
 pallet-omnipool-liquidity-mining = { workspace = true }
-pallet-dca = { workspace = true }
 hydra-dx-math = { workspace = true }
 pallet-dynamic-fees = { workspace = true }
 pallet-dynamic-evm-fee = { workspace = true }
@@ -96,7 +95,6 @@ pallet-proxy = { workspace = true }
 pallet-migrations = { workspace = true }
 pallet-multisig = { workspace = true }
 pallet-referenda = { workspace = true }
-pallet-democracy = { workspace = true }
 pallet-elections-phragmen = { workspace = true }
 pallet-uniques = { workspace = true }
 pallet-whitelist = { workspace = true }
@@ -182,7 +180,6 @@ fp-self-contained = { workspace = true, features = ["serde"] }
 pallet-ethereum = { workspace = true }
 pallet-evm = { workspace = true }
 pallet-evm-chain-id = { workspace = true }
-pallet-evm-precompile-dispatch = { workspace = true }
 pallet-evm-precompile-simple = { workspace = true }
 pallet-evm-precompile-modexp = { workspace = true }
 pallet-evm-precompile-bn128 = { workspace = true }
@@ -231,7 +228,6 @@ runtime-benchmarks = [
     "pallet-migrations/runtime-benchmarks",
     "pallet-multisig/runtime-benchmarks",
     "pallet-utility/runtime-benchmarks",
-    "pallet-democracy/runtime-benchmarks",
     "pallet-asset-registry/runtime-benchmarks",
     "sp-runtime/runtime-benchmarks",
     "cumulus-pallet-parachain-system/runtime-benchmarks",
@@ -244,7 +240,6 @@ runtime-benchmarks = [
     "pallet-omnipool-liquidity-mining/runtime-benchmarks",
     "pallet-otc/runtime-benchmarks",
     "pallet-otc-settlements/runtime-benchmarks",
-    "pallet-dca/runtime-benchmarks",
     "pallet-route-executor/runtime-benchmarks",
     "pallet-ethereum/runtime-benchmarks",
     "pallet-evm/runtime-benchmarks",
@@ -322,7 +317,6 @@ std = [
     "pallet-multisig/std",
     "pallet-transaction-payment/std",
     "pallet-transaction-payment-rpc-runtime-api/std",
-    "pallet-democracy/std",
     "pallet-elections-phragmen/std",
     "pallet-claims/std",
     "pallet-treasury/std",
@@ -341,7 +335,6 @@ std = [
     "pallet-omnipool/std",
     "pallet-circuit-breaker/std",
     "pallet-transaction-pause/std",
-    "pallet-dca/std",
     "pallet-ema-oracle/std",
     "pallet-otc/std",
     "pallet-otc-settlements/std",
@@ -380,7 +373,6 @@ std = [
     "pallet-dynamic-evm-fee/std",
     "pallet-evm/std",
     "pallet-evm-chain-id/std",
-    "pallet-evm-precompile-dispatch/std",
     "pallet-evm-precompile-simple/std",
     "pallet-evm-precompile-modexp/std",
     "pallet-evm-precompile-bn128/std",
@@ -442,7 +434,6 @@ try-runtime = [
     "pallet-utility/try-runtime",
     "pallet-treasury/try-runtime",
     "pallet-collective/try-runtime",
-    "pallet-democracy/try-runtime",
     "pallet-proxy/try-runtime",
     "pallet-migrations/try-runtime",
     "pallet-multisig/try-runtime",
@@ -458,7 +449,6 @@ try-runtime = [
     "pallet-transaction-multi-payment/try-runtime",
     "pallet-relaychain-info/try-runtime",
     "pallet-omnipool/try-runtime",
-    "pallet-dca/try-runtime",
     "pallet-collator-rewards/try-runtime",
     "pallet-collator-rotation/try-runtime",
     "pallet-genesis-history/try-runtime",

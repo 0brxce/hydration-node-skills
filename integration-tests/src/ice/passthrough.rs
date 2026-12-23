@@ -436,9 +436,9 @@ fn chain_should_settle_every_intent_through_the_amm_when_mode_is_passthrough() {
 		&v4,
 		2,
 		2,
-		13778637061199802,
-		13778637061199802,
-		&[14778425464087880, 221597111922],
+		13778637061199800,
+		13778715213721173,
+		&[14778503594447324, 221619273849],
 	);
 	assert_outcome(
 		&pt,
@@ -453,9 +453,10 @@ fn chain_should_settle_every_intent_through_the_amm_when_mode_is_passthrough() {
 	assert!(v4.surplus >= pt.surplus, "matching must not pay worse than the AMM");
 
 	// Strict routes value through the pot and sweeps the matched fee; pass-through
-	// touches neither account. The sub-ED HDX residual stays in the pot because the pot is a
+	// touches neither account. Each output's residual goes to its sole receiver; the 1-unit BNC
+	// input residual stays in the pot because the pot is a
 	// seeded, live account - as on mainnet; it used to be dust-reaped down to nothing.
-	assert_eq!(v4.pot_delta, vec![78130359444, 22161927, 1]);
+	assert_eq!(v4.pot_delta, vec![0, 0, 1]);
 	assert_eq!(v4.fee_delta, vec![2800000000000, 0, 0]);
 	assert_eq!(pt.pot_delta, vec![0, 0, 0]);
 	assert_eq!(pt.fee_delta, vec![0, 0, 0]);
@@ -496,9 +497,9 @@ fn three_asset_cycle_should_settle_every_intent_through_the_amm_when_mode_is_pas
 		&v4,
 		3,
 		2,
-		5848644064753465,
-		5848644064753465,
-		&[67433819967149, 1173241108, 6281710071545208],
+		5848638719523344,
+		5849178552691409,
+		&[67440064073556, 1173241108, 6282238315376745],
 	);
 	assert_outcome(
 		&pt,
@@ -545,9 +546,9 @@ fn partial_coincidence_should_settle_every_intent_through_the_amm_when_mode_is_p
 		&v4,
 		2,
 		2,
-		13749119045233406,
-		13749119045233406,
-		&[14749049912240615, 79132992791],
+		13749119045233404,
+		13750094155648970,
+		&[14750025014742089, 79140906881],
 	);
 	assert_outcome(
 		&pt,
@@ -604,9 +605,9 @@ fn four_asset_cycle_should_settle_every_intent_through_the_amm_when_mode_is_pass
 		&v4,
 		4,
 		3,
-		43712571438721010,
-		43712571438721010,
-		&[676286517104114, 159538036540, 8919692554988036, 35217442828592320],
+		43712521100252200,
+		43715093636180027,
+		&[676286517104114, 159538993439, 8919692554988036, 35219965025094438],
 	);
 	assert_outcome(
 		&pt,
@@ -670,14 +671,14 @@ fn five_asset_cycle_should_settle_every_intent_through_the_amm_when_mode_is_pass
 		&v4,
 		5,
 		4,
-		76040401730210000,
-		76040401730210000,
+		76040351348030055,
+		76042926113242938,
 		&[
 			676286517104114,
-			159538039638,
+			159538996537,
 			8919692554988035,
 			33305976737841383,
-			35239296382236830,
+			35241820764312869,
 		],
 	);
 	assert_outcome(
@@ -738,9 +739,9 @@ fn same_pair_direct_match_should_settle_both_sides_through_the_amm_when_mode_is_
 		&v4,
 		3,
 		2,
-		14456573836907570,
-		14456573836907570,
-		&[14780718153014936, 676286517104114, 79166788520],
+		14456573836907566,
+		14456573844825040,
+		&[14780718153014936, 676286517104114, 79174705990],
 	);
 	assert_outcome(
 		&pt,
@@ -797,9 +798,9 @@ fn tight_limit_edge_intent_should_skip_without_failing_the_batch_when_mode_is_pa
 		&v4,
 		3,
 		2,
-		5789144064753465,
-		5789144064753465,
-		&[0, 1173241108, 6281710071545208, 67433819967149],
+		5789138719523344,
+		5789678552691409,
+		&[0, 1173241108, 6282238315376745, 67440064073556],
 	);
 	assert_outcome(
 		&pt,
@@ -858,9 +859,9 @@ fn tight_limit_cycle_intent_should_skip_without_failing_the_batch_when_mode_is_p
 		&v4,
 		3,
 		3,
-		8559350190542233,
-		8559350190542233,
-		&[676286517104114, 159538642564, 8883914134795555, 0],
+		8559332420936986,
+		8560238671760697,
+		&[676286517104114, 159539599523, 8884802615057060, 0],
 	);
 	assert_outcome(
 		&pt,
@@ -985,7 +986,7 @@ fn dca_single_trade_should_execute_the_tranche_when_mode_is_passthrough() {
 		1,
 	);
 
-	assert_eq!(v4.slots, vec![(1, 1, 674325708682u128)]);
+	assert_eq!(v4.slots, vec![(1, 1, 674393147996u128)]);
 	assert_eq!(pt.slots, vec![(1, 1, 674393147996u128)]);
 	assert_eq!(
 		v4.remaining_budget, pt.remaining_budget,
@@ -1017,9 +1018,9 @@ fn dca_multi_period_should_complete_identically_when_mode_is_passthrough() {
 	assert_eq!(
 		v4.slots,
 		vec![
-			(1, 1, 674325708682u128),
-			(1, 1, 674325474839u128),
-			(1, 1, 674325240754u128),
+			(1, 1, 674393147996u128),
+			(1, 1, 674392914130u128),
+			(1, 1, 674392680022u128),
 		]
 	);
 	assert_eq!(
@@ -1044,9 +1045,9 @@ fn dca_with_3_percent_slippage_should_complete_when_mode_is_passthrough() {
 	assert_eq!(
 		v4.slots,
 		vec![
-			(1, 1, 674325708682u128),
-			(1, 1, 674325474839u128),
-			(1, 1, 674325240754u128),
+			(1, 1, 674393147996u128),
+			(1, 1, 674392914130u128),
+			(1, 1, 674392680022u128),
 		]
 	);
 	assert_eq!(
@@ -1452,7 +1453,7 @@ fn v4_should_resolve_the_same_partial_intent_pro_rata_when_mode_is_strict() {
 			sol
 		));
 
-		assert_eq!(Currencies::total_balance(HDX, &f.alice) - before, claimed_out);
+		assert_eq!(Currencies::total_balance(HDX, &f.alice) - before, 1473858618274903u128);
 		assert_eq!(
 			stored_swap(f.id).partial,
 			Partial::Yes(f.filled + f.probe),

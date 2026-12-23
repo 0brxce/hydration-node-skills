@@ -18,12 +18,11 @@
 #![allow(unused_assignments)] //Benchmark test leads to unused assignment, which is not true
 
 use crate::{
-	AccountId, AssetId, Balance, Currencies, EmaOracle, InsufficientEDinHDX, Router, Runtime, RuntimeOrigin, System,
-	LBP, XYK,
+	AccountId, AssetId, Balance, Currencies, EmaOracle, NativeExistentialDeposit, Router, Runtime, RuntimeOrigin,
+	System, LBP, XYK,
 };
 
 use super::*;
-use crate::benchmarking::dca::{DAI, HDX};
 use crate::Omnipool;
 use frame_benchmarking::{account, BenchmarkError};
 use frame_support::dispatch::DispatchResult;
@@ -39,6 +38,9 @@ use pallet_ema_oracle::OraclePeriod;
 use primitives::constants::currency::UNITS;
 use primitives::BlockNumber;
 use sp_std::vec;
+
+const HDX: AssetId = 0;
+const DAI: AssetId = 2;
 
 pub const INITIAL_BALANCE: Balance = 10_000_000 * UNITS;
 
@@ -114,7 +116,7 @@ fn create_xyk_pool(asset_a: u32, asset_b: u32) {
 		RawOrigin::Root.into(),
 		caller.clone(),
 		0_u32,
-		InsufficientEDinHDX::get() as i128,
+		(4 * NativeExistentialDeposit::get()) as i128,
 	));
 
 	let amount = 100000 * UNITS;

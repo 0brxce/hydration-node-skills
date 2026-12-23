@@ -4,9 +4,10 @@ panic = 'unwind'
 [workspace]
 members = [
     'node',
+    'node/cerebro-core/core',
+    'node/cerebro-core/hydration',
     'runtime/hydradx',
     'pallets/omnipool',
-    'pallets/dca',
     'primitives',
     'utils/build-script-utils',
     'integration-tests',
@@ -37,7 +38,6 @@ members = [
     'pallets/nft',
     'math',
     'pallets/staking',
-    'pallets/democracy',
     'runtime/hydradx/src/evm/evm-utility/macro',
     'pallets/referrals',
     'pallets/evm-accounts',
@@ -150,7 +150,6 @@ pallet-collator-rewards = { path = "pallets/collator-rewards", default-features 
 pallet-collator-rotation = { path = "pallets/collator-rotation", default-features = false }
 pallet-currencies = { path = "pallets/currencies", default-features = false }
 pallet-currencies-rpc-runtime-api = { path = "pallets/currencies/rpc/runtime-api", default-features = false }
-pallet-dca = { path = "pallets/dca", default-features = false }
 pallet-dispatcher = { path = "pallets/dispatcher", default-features = false }
 pallet-duster = { path = "pallets/duster", default-features = false }
 pallet-duster-rpc-runtime-api = { path = "pallets/duster/rpc/runtime-api", default-features = false }
@@ -170,7 +169,6 @@ pallet-stableswap = { path = "pallets/stableswap", default-features = false }
 pallet-transaction-multi-payment = { path = "pallets/transaction-multi-payment", default-features = false }
 pallet-transaction-pause = { path = "pallets/transaction-pause", default-features = false }
 pallet-staking = { path = "pallets/staking", default-features = false }
-pallet-democracy = { path = "pallets/democracy", default-features = false }
 warehouse-liquidity-mining = { package = "pallet-liquidity-mining", path = "pallets/liquidity-mining", default-features = false }
 pallet-bonds = { path = "pallets/bonds", default-features = false }
 pallet-lbp = { path = "pallets/lbp", default-features = false }
@@ -195,6 +193,8 @@ amm-simulator = { path = "pallets/ice/amm-simulator", default-features = false }
 pallet-lazy-executor = { path = "pallets/lazy-executor", default-features = false }
 pepl-worker = { path = "pepl-worker", default-features = false }
 pepl-worker-support = { path = "pepl-worker/support", default-features = false }
+cerebro-core = { path = "node/cerebro-core/core" }
+cerebro-hydration = { path = "node/cerebro-core/hydration" }
 pallet-gigahdx = { path = "pallets/gigahdx", default-features = false }
 pallet-gigahdx-rewards = { path = "pallets/gigahdx-rewards", default-features = false }
 
@@ -259,6 +259,7 @@ sp-crypto-ec-utils = { git = "https://github.com/galacticcouncil/polkadot-sdk", 
 sp-wasm-interface = { git = "https://github.com/galacticcouncil/polkadot-sdk", branch = "polkadot-stable2506-11-patch", default-features = false }
 
 sc-basic-authorship = { git = "https://github.com/galacticcouncil/polkadot-sdk", branch = "polkadot-stable2506-11-patch", default-features = false }
+sc-block-builder = { git = "https://github.com/galacticcouncil/polkadot-sdk", branch = "polkadot-stable2506-11-patch", default-features = false }
 sc-chain-spec = { git = "https://github.com/galacticcouncil/polkadot-sdk", branch = "polkadot-stable2506-11-patch", default-features = false }
 sc-cli = { git = "https://github.com/galacticcouncil/polkadot-sdk", branch = "polkadot-stable2506-11-patch", default-features = false }
 sc-client-api = { git = "https://github.com/galacticcouncil/polkadot-sdk", branch = "polkadot-stable2506-11-patch", default-features = false }
@@ -377,7 +378,6 @@ fp-storage = { git = "https://github.com/moonbeam-foundation/frontier", branch =
 pallet-ethereum = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }
 pallet-evm = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }
 pallet-evm-chain-id = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }
-pallet-evm-precompile-dispatch = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }
 pallet-evm-precompile-simple = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }
 pallet-evm-precompile-modexp = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }
 pallet-evm-precompile-bn128 = { git = "https://github.com/moonbeam-foundation/frontier", branch = "moonbeam-polkadot-stable2506", default-features = false }

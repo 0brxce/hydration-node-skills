@@ -18,6 +18,7 @@ use hydradx_runtime::{
 	HydraUncheckedExtrinsic, HydrationSimulators, RuntimeCall, SimulatorPriceDenom, SmartRouteFinder, LRNA,
 };
 use hydradx_traits::amm::{SimulatorConfig, SimulatorSet};
+use ice_solver::common::split::Tolerance;
 use ice_solver::{passthrough, v4, IceSolver, SolverOptions, SplitConfig};
 use pallet_ice_runtime_api::{IceSolverApi, Solution, SolverInput, SolverMode};
 use pallet_omnipool::types::Tradability;
@@ -51,6 +52,12 @@ pub struct IceSolverWorkerConfig {
 	/// `--ice-solver-split=false` falls back to single-route trades.
 	#[clap(long, default_value_t = true, action = clap::ArgAction::Set)]
 	pub ice_solver_split: bool,
+
+	/// Haircut on simulated AMM outputs, `key=ppm[+units],...` over a flat 1 bps
+	/// per route; keys `route`, `omnipool`, `stableswap`, `xyk`, `lbp`, `aave`,
+	/// `hsm`, `uniswapv3`. E.g. `route=0,omnipool=100,stableswap=0+2`.
+	#[clap(long, value_parser = Tolerance::parse)]
+	pub ice_solver_tolerance: Option<Tolerance>,
 }
 
 impl IceSolverWorkerConfig {
@@ -62,6 +69,7 @@ impl IceSolverWorkerConfig {
 		};
 		SolverOptions {
 			split,
+			tolerance: self.ice_solver_tolerance.unwrap_or_default(),
 			..SolverOptions::default()
 		}
 	}
@@ -146,6 +154,7 @@ pub(crate) fn build_extrinsic(
 	built_at: u32,
 	options: &SolverOptions,
 	hub_sells_allowed: bool,
+	read_storage: impl Fn(&[u8]) -> Option<Vec<u8>>,
 ) -> Option<(sp_runtime::OpaqueExtrinsic, u128, u128)> {
 	let mode = input.mode;
 	// Before the decode: nothing this block produces can be accepted, so the
@@ -165,7 +174,10 @@ pub(crate) fn build_extrinsic(
 			return None;
 		}
 	};
-	state.0.hub_sells_disabled = !hub_sells_allowed;
+	let omnipool = Arc::make_mut(&mut state.0);
+	omnipool.hub_sells_disabled = !hub_sells_allowed;
+	omnipool.fill_slip_fee_levels::<hydradx_runtime::Runtime>(&read_storage);
+	Arc::make_mut(&mut state.1).fill_asset_tradability::<hydradx_runtime::Runtime>(&read_storage);
 	// Reseed every solve — blocking-pool threads are reused.
 	ED_TL.with(|m| {
 		let mut m = m.borrow_mut();
@@ -195,30 +207,6 @@ pub(crate) fn build_extrinsic(
 	let xt = HydraUncheckedExtrinsic::new_bare(call);
 	let opaque = sp_runtime::OpaqueExtrinsic::decode(&mut &xt.encode()[..]).ok()?;
 	Some((opaque, decode_ms, solve_ms))
-}
-
-// TEMPORARY — delete with `ice_support::readmit` once the runtime pre-filter fix is live.
-fn readmit_withheld_dcas<B, BE, C>(client: &C, hash: B::Hash, block_no: u32, input: &mut SolverInput) -> usize
-where
-	B: BlockT,
-	BE: Backend<B>,
-	C: StorageProvider<B, BE>,
-{
-	let prefix = StorageKey([sp_core::twox_128(b"Intent"), sp_core::twox_128(b"Intents")].concat());
-	let pairs = match client.storage_pairs(hash, Some(&prefix), None) {
-		Ok(pairs) => pairs,
-		Err(e) => {
-			tracing::error!(target: LOG_TARGET, "reading Intent::Intents failed at block {block_no}: {e:?}");
-			return 0;
-		}
-	};
-	// The key ends in the `Blake2_128Concat` id; `data` is the stored `Intent`'s first field.
-	let stored = pairs.filter_map(|(key, value)| {
-		let id = ice_support::IntentId::decode(&mut &key.0[key.0.len().checked_sub(16)?..]).ok()?;
-		let data = ice_support::IntentData::decode(&mut &value.0[..]).ok()?;
-		Some((id, data))
-	});
-	ice_support::readmit::readmit_withheld_dcas(&mut input.intents, &input.existential_deposits, stored, block_no)
 }
 
 /// Unset reads as the pallet's default, `SELL`.
@@ -276,8 +264,9 @@ where
 		let options = config.solver_options();
 		tracing::info!(
 			target: LOG_TARGET,
-			"starting, route splitting enabled={}",
-			options.split.max_legs > 1
+			"starting, route splitting enabled={}, tolerance={:?}",
+			options.split.max_legs > 1,
+			options.tolerance,
 		);
 
 		let mut block_stream = client.import_notification_stream();
@@ -328,10 +317,6 @@ where
 					}
 					match api.solver_input(hash) {
 						Ok(Some(mut input)) => {
-							let readmitted = readmit_withheld_dcas(&*client, hash, block_no, &mut input);
-							if readmitted > 0 {
-								tracing::info!(target: LOG_TARGET, "re-admitted {readmitted} withheld DCA intent(s) at block {block_no}");
-							}
 							let hub_sells_allowed = read_hub_sells_allowed(&*client, hash, block_no);
 							if !hub_sells_allowed {
 								let before = input.intents.len();
@@ -353,7 +338,19 @@ where
 				let state_query_ms = t_state.elapsed().as_millis();
 				let intents = input.intents.len() as u32;
 
-				let Some((opaque_tx, decode_ms, solve_ms)) = build_extrinsic(input, block_no, &options, hub_sells_allowed) else {
+				// A failed read counts as unset, so the solve still runs: full slip fee, no
+				// stableswap restriction.
+				let read_storage = |key: &[u8]| {
+					client
+						.storage(hash, &StorageKey(key.to_vec()))
+						.inspect_err(|e| tracing::error!(target: LOG_TARGET, "storage read failed at block {block_no}, key 0x{}: {e:?}", hex::encode(key)))
+						.ok()
+						.flatten()
+						.map(|data| data.0)
+				};
+				let Some((opaque_tx, decode_ms, solve_ms)) =
+					build_extrinsic(input, block_no, &options, hub_sells_allowed, read_storage)
+				else {
 					tracing::debug!(target: LOG_TARGET, "no solution for block {block_no}");
 					return;
 				};
@@ -443,6 +440,7 @@ pub mod rpc {
 mod tests {
 	use super::*;
 	use clap::Parser;
+	use ice_solver::common::split::HopTolerance;
 	use sp_runtime::Permill;
 
 	fn input_with(mode: SolverMode, state: Vec<u8>) -> SolverInput {
@@ -459,7 +457,7 @@ mod tests {
 	#[test]
 	fn build_extrinsic_should_return_none_when_state_cannot_be_decoded() {
 		let input = input_with(SolverMode::V4, vec![0xff, 0xff, 0xff]);
-		assert!(build_extrinsic(input, 1, &SolverOptions::default(), true).is_none());
+		assert!(build_extrinsic(input, 1, &SolverOptions::default(), true, |_| None).is_none());
 	}
 
 	#[test]
@@ -467,7 +465,131 @@ mod tests {
 		// Same undecodable state as the test above: reaching the decode at all
 		// would have to log an error, so `None` here proves the mode check runs first.
 		let input = input_with(SolverMode::Disabled, vec![0xff, 0xff, 0xff]);
-		assert!(build_extrinsic(input, 1, &SolverOptions::default(), true).is_none());
+		assert!(build_extrinsic(input, 1, &SolverOptions::default(), true, |_| None).is_none());
+	}
+
+	fn snapshot_with_assets(assets: &[AssetId]) -> amm_simulator::omnipool::OmnipoolSnapshot {
+		amm_simulator::omnipool::OmnipoolSnapshot {
+			assets: assets.iter().map(|id| (*id, Default::default())).collect(),
+			..Default::default()
+		}
+	}
+
+	fn level_key(asset_id: AssetId) -> Vec<u8> {
+		pallet_omnipool::SlipFeeLevel::<hydradx_runtime::Runtime>::hashed_key_for(asset_id)
+	}
+
+	fn levels(level_in: u8, level_out: u8) -> pallet_omnipool::types::SlipFeeLevels {
+		pallet_omnipool::types::SlipFeeLevels { level_in, level_out }
+	}
+
+	#[test]
+	fn fill_slip_fee_levels_should_read_both_levels_when_storage_has_a_value() {
+		let mut snapshot = snapshot_with_assets(&[5, 15]);
+		let key = level_key(15);
+		snapshot.fill_slip_fee_levels::<hydradx_runtime::Runtime>(|k| (k == key).then(|| vec![200, 10]));
+		assert_eq!(snapshot.slip_fee_levels, BTreeMap::from([(15, levels(200, 10))]));
+	}
+
+	#[test]
+	fn fill_slip_fee_levels_should_skip_asset_when_storage_has_no_value() {
+		let mut snapshot = snapshot_with_assets(&[5, 15]);
+		snapshot.fill_slip_fee_levels::<hydradx_runtime::Runtime>(|_| None);
+		assert!(snapshot.slip_fee_levels.is_empty());
+	}
+
+	#[test]
+	fn fill_slip_fee_levels_should_read_both_levels_when_values_are_above_full() {
+		let mut snapshot = snapshot_with_assets(&[5, 15]);
+		let key = level_key(15);
+		snapshot.fill_slip_fee_levels::<hydradx_runtime::Runtime>(|k| (k == key).then(|| vec![255, 101]));
+		assert_eq!(snapshot.slip_fee_levels, BTreeMap::from([(15, levels(255, 101))]));
+	}
+
+	// A runtime that predates per-direction levels stores one byte; the asset then prices at the default.
+	#[test]
+	fn fill_slip_fee_levels_should_skip_asset_when_value_is_a_single_byte() {
+		let mut snapshot = snapshot_with_assets(&[5, 15]);
+		let key = level_key(15);
+		snapshot.fill_slip_fee_levels::<hydradx_runtime::Runtime>(|k| (k == key).then(|| vec![50]));
+		assert!(snapshot.slip_fee_levels.is_empty());
+	}
+
+	const APYUSD_SELLERS: [u128; 4] = [
+		33144046370632449282816344080435,
+		33144089314652652878652506128445,
+		33144115877964119020406833168453,
+		33144129048939387649026686992456,
+	];
+
+	/// `IceSolverApi_solver_input` at mainnet block 17915657, where
+	/// `Stableswap::AssetTradability(146, 46)` was `BUY | REMOVE_LIQUIDITY`.
+	fn apyusd_sell_disabled_input() -> SolverInput {
+		let fixture = include_str!("../../ice/solver-bench/tests/fixtures/mainnet_17915657_apyusd_sell_disabled.hex");
+		let bytes = hex::decode(fixture.trim()).expect("fixture is hex");
+		Option::<SolverInput>::decode(&mut &bytes[..])
+			.expect("fixture decodes")
+			.expect("fixture holds an input")
+	}
+
+	fn apyusd_tradability(key: &[u8]) -> Option<Vec<u8>> {
+		let apyusd_in_pool_146 = hex::decode(
+			"58972220a05bbe4c157921de509b5316ac9cb06b4d9903a0e21485d4124268386d0f8cdefa33f6dc9c046e4d1c1dec65920000002da4f3c07ffd328074ef96b9354ff00e2e000000",
+		)
+		.expect("key is hex");
+		(key == apyusd_in_pool_146).then(|| vec![0x0a])
+	}
+
+	fn resolved_ids(extrinsic: sp_runtime::OpaqueExtrinsic) -> Vec<u128> {
+		let extrinsic = HydraUncheckedExtrinsic::decode(&mut &extrinsic.encode()[..]).expect("built extrinsic decodes");
+		let RuntimeCall::ICE(pallet_ice::Call::submit_solution { solution }) = extrinsic.0.function else {
+			panic!("expected submit_solution");
+		};
+		let mut ids: Vec<u128> = solution.resolved_intents.iter().map(|r| r.id).collect();
+		ids.sort_unstable();
+		ids
+	}
+
+	#[test]
+	fn build_extrinsic_should_leave_out_apyusd_sellers_when_storage_disables_the_sell() {
+		let (extrinsic, _, _) = build_extrinsic(
+			apyusd_sell_disabled_input(),
+			17_915_657,
+			&SolverOptions::default(),
+			true,
+			apyusd_tradability,
+		)
+		.expect("a solution is built");
+
+		assert_eq!(
+			resolved_ids(extrinsic),
+			vec![
+				33141371998570131019442159631737,
+				33142603208056586689755217936140,
+				33143229438124400981613477904240,
+				33143229880846258750642716688241,
+				33143251906258682759847346192243,
+				33143961478716222071459807248380,
+				33144135357725860857693339664458,
+				33144162142398255883962286096465,
+				33144164688048938055880409104466,
+			]
+		);
+	}
+
+	#[test]
+	fn build_extrinsic_should_still_solve_when_tradability_cannot_be_read() {
+		let (extrinsic, _, _) = build_extrinsic(
+			apyusd_sell_disabled_input(),
+			17_915_657,
+			&SolverOptions::default(),
+			true,
+			|_| None,
+		)
+		.expect("a solution is built");
+
+		let resolved = resolved_ids(extrinsic);
+		assert!(APYUSD_SELLERS.iter().all(|id| resolved.contains(id)));
 	}
 
 	#[test]
@@ -481,6 +603,32 @@ mod tests {
 		let config =
 			IceSolverWorkerConfig::try_parse_from(["hydradx", "--ice-solver-split=false"]).expect("flags should parse");
 		assert_eq!(config.solver_options().split, SplitConfig::disabled());
+	}
+
+	#[test]
+	fn solver_options_should_keep_the_default_tolerance_when_the_flag_is_absent() {
+		let config = IceSolverWorkerConfig::try_parse_from(["hydradx"]).expect("flags should parse");
+		assert_eq!(config.solver_options().tolerance, Tolerance::default());
+	}
+
+	#[test]
+	fn solver_options_should_set_venue_tolerances_when_the_flag_is_given() {
+		let config = IceSolverWorkerConfig::try_parse_from([
+			"hydradx",
+			"--ice-solver-tolerance",
+			"route=0,omnipool=100,stableswap=0+2",
+		])
+		.expect("flags should parse");
+		let t = config.solver_options().tolerance;
+		assert_eq!(t.route_ppm, 0);
+		assert_eq!(t.omnipool, HopTolerance { ppm: 100, units: 0 });
+		assert_eq!(t.stableswap, HopTolerance { ppm: 0, units: 2 });
+		assert_eq!(t.aave, Tolerance::default().aave);
+	}
+
+	#[test]
+	fn ice_solver_tolerance_should_fail_when_the_venue_is_unknown() {
+		assert!(IceSolverWorkerConfig::try_parse_from(["hydradx", "--ice-solver-tolerance", "curve=5"]).is_err());
 	}
 
 	#[test]

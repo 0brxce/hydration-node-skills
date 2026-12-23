@@ -1,15 +1,15 @@
 #![cfg(test)]
-// DCA pallet uses dummy router for benchmarks and some tests fail when benchmarking feature is enabled
+// Benchmark builds wire dummy routers and price providers into the runtime, which breaks these tests
 #![cfg(not(feature = "runtime-benchmarks"))]
 mod aave_router;
 mod aave_simulator;
 mod asset_registry;
 mod bonds;
 mod call_filter;
+mod cerebro_diff;
 mod circuit_breaker;
 mod contracts;
 mod cross_chain_transfer;
-mod dca;
 mod deposit_limiter;
 mod dispatcher;
 mod driver;
@@ -27,13 +27,14 @@ mod gigahdx_rewards;
 mod global_withdraw_limit;
 mod hsm;
 mod ice;
-mod insufficient_assets_ed;
+mod insufficient_assets;
 mod liquidation;
 mod multi_payment;
 mod non_native_fee;
 mod omnipool_add_all_liquidity;
 mod omnipool_fixed_fees;
 mod omnipool_init;
+mod omnipool_liquidation_base_fee;
 mod omnipool_liquidity_mining;
 mod omnipool_remove_all_liquidity;
 mod omnipool_slip_fees;
@@ -56,6 +57,7 @@ pub mod utils;
 mod vesting;
 mod xcm;
 mod xcm_aliasers;
+mod xcm_pause;
 mod xyk;
 mod xyk_liquidity_mining;
 mod xyk_simulator;

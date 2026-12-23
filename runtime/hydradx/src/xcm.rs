@@ -12,7 +12,10 @@ use cumulus_primitives_core::{AggregateMessageOrigin, ParaId};
 use frame_support::{
 	parameter_types,
 	sp_runtime::traits::{AccountIdConversion, Convert},
-	traits::{ConstU32, Contains, ContainsPair, Disabled, EitherOf, Everything, Get, Nothing, TransformOrigin},
+	traits::{
+		ConstU32, Contains, ContainsPair, Disabled, EitherOf, Everything, Get, Nothing, QueuePausedQuery,
+		TransformOrigin,
+	},
 	PalletId,
 };
 use frame_system::unique;
@@ -31,9 +34,10 @@ use sp_runtime::{traits::MaybeEquivalence, Perbill};
 use xcm_builder::{
 	AccountId32Aliases, AliasChildLocation, AliasOriginRootUsingFilter, AllowKnownQueryResponses,
 	AllowSubscriptionsFrom, AllowTopLevelPaidExecutionFrom, DescribeAllTerminal, DescribeFamily, EnsureXcmOrigin,
-	GlobalConsensusConvertsFor, HashedDescription, ParentIsPreset, RelayChainAsNative, SiblingParachainAsNative,
-	SiblingParachainConvertsVia, SignedAccountId32AsNative, SignedToAccountId32, SovereignSignedViaLocation,
-	TakeWeightCredit, TrailingSetTopicAsId, WeightInfoBounds, WithComputedOrigin, WithUniqueTopic,
+	GlobalConsensusConvertsFor, HashedDescription, InspectMessageQueues, ParentIsPreset, RelayChainAsNative,
+	SiblingParachainAsNative, SiblingParachainConvertsVia, SignedAccountId32AsNative, SignedToAccountId32,
+	SovereignSignedViaLocation, TakeWeightCredit, TrailingSetTopicAsId, WeightInfoBounds, WithComputedOrigin,
+	WithUniqueTopic,
 };
 use xcm_executor::{traits::MatchesFungible, traits::TransactAsset, Config, XcmExecutor};
 
@@ -217,6 +221,24 @@ pub type Aliasers = (
 	AliasOriginRootUsingFilter<AssetHubLocation, RestrictedAssetHubAliases>,
 );
 
+/// Calls an inbound XCM `Transact` may dispatch; the executor rejects any other call with `NoPermission`
+/// before dispatching it. Asset movements use dedicated XCM instructions, so `Transact` is only needed for
+/// external oracle updates, which are gated by `AuthorizedAccounts`.
+pub struct SafeCallFilter;
+impl Contains<RuntimeCall> for SafeCallFilter {
+	#[allow(deprecated)]
+	fn contains(call: &RuntimeCall) -> bool {
+		matches!(
+			call,
+			RuntimeCall::EmaOracle(
+				pallet_ema_oracle::Call::update_bifrost_oracle { .. }
+					| pallet_ema_oracle::Call::set_external_oracle { .. }
+					| pallet_ema_oracle::Call::set_external_oracle_by_ids { .. }
+			)
+		)
+	}
+}
+
 pub struct XcmConfig;
 impl Config for XcmConfig {
 	type RuntimeCall = RuntimeCall;
@@ -256,7 +278,7 @@ impl Config for XcmConfig {
 	type MessageExporter = ();
 	type UniversalAliases = Nothing;
 	type CallDispatcher = RuntimeCall;
-	type SafeCallFilter = Everything;
+	type SafeCallFilter = SafeCallFilter;
 	type Aliasers = Aliasers;
 	type TransactionalProcessor = xcm_builder::FrameTransactionalProcessor;
 	type HrmpNewChannelOpenRequestHandler = ();
@@ -438,6 +460,17 @@ parameter_types! {
 	pub const MessageQueueHeapSize: u32 = 128 * 1048;
 }
 
+/// Pauses all inbound XCM, relay chain and siblings alike, while `pallet_parameters::XcmExecutionSuspended` is set.
+pub struct XcmExecutionPausedQuery<Inner>(PhantomData<Inner>);
+
+impl<Inner: QueuePausedQuery<AggregateMessageOrigin>> QueuePausedQuery<AggregateMessageOrigin>
+	for XcmExecutionPausedQuery<Inner>
+{
+	fn is_paused(origin: &AggregateMessageOrigin) -> bool {
+		Inner::is_paused(origin) || pallet_parameters::XcmExecutionSuspended::<Runtime>::get()
+	}
+}
+
 impl pallet_message_queue::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	type WeightInfo = weights::pallet_message_queue::HydraWeight<Runtime>;
@@ -455,7 +488,7 @@ impl pallet_message_queue::Config for Runtime {
 	>;
 	type Size = u32;
 	type QueueChangeHandler = NarrowOriginToSibling<XcmpQueue>;
-	type QueuePausedQuery = NarrowOriginToSibling<XcmpQueue>;
+	type QueuePausedQuery = XcmExecutionPausedQuery<NarrowOriginToSibling<XcmpQueue>>;
 	type HeapSize = MessageQueueHeapSize;
 	type MaxStale = MessageQueueMaxStale;
 	type ServiceWeight = MessageQueueServiceWeight;
@@ -465,10 +498,11 @@ impl pallet_message_queue::Config for Runtime {
 pub struct ProcessXcmWithBreaker<MessageOrigin, MessageProcessor>(PhantomData<(MessageOrigin, MessageProcessor)>);
 
 fn process_xcm_with_breaker_weight() -> Weight {
-	// Worst-case settlement performs eight reads and four writes. The fixed component covers
-	// the comparison and accumulator arithmetic; the proof size covers all five storage keys.
+	// Worst-case settlement (a refused `note_egress` followed by `record_egress`) performs sixteen reads
+	// and four writes. The fixed component covers the comparison and accumulator arithmetic; the proof
+	// size covers all five storage keys.
 	Weight::from_parts(10_000_000, 4096)
-		.saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads_writes(8, 4))
+		.saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads_writes(16, 4))
 }
 
 impl<MessageOrigin, MessageProcessor> frame_support::traits::ProcessMessage
@@ -498,7 +532,13 @@ where
 			// Inbound reserve transfers have withdrawn == 0; they must offset earlier egress,
 			// not be dropped by a saturating subtraction.
 			if withdrawn > deposited {
-				let _ = pallet_circuit_breaker::Pallet::<Runtime>::note_egress(withdrawn.saturating_sub(deposited));
+				let net_egress = withdrawn.saturating_sub(deposited);
+				// The hooks gate every in-message egress, so this only fails if the limit state changed
+				// mid-message. Funds have already left by now, so the egress is recorded regardless.
+				if let Err(error) = pallet_circuit_breaker::Pallet::<Runtime>::note_egress(net_egress) {
+					log::error!(target: "xcm::circuit-breaker", "settling in-message egress {net_egress} failed: {error:?}");
+					pallet_circuit_breaker::Pallet::<Runtime>::record_egress(net_egress);
+				}
 			} else if deposited > withdrawn {
 				pallet_circuit_breaker::Pallet::<Runtime>::note_deposit(deposited.saturating_sub(withdrawn));
 			}
@@ -601,12 +641,47 @@ impl Convert<AccountId, Location> for AccountIdToLocation {
 
 /// The means for routing XCM messages which are not for local execution into the right message
 /// queues.
-pub type XcmRouter = WithUniqueTopic<(
-	// Two routers - use UMP to communicate with the relay chain:
-	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, ()>,
-	// ..and XCMP to communicate with the sibling chains.
-	XcmpQueue,
-)>;
+pub type XcmRouter = PausableRouter<
+	WithUniqueTopic<(
+		// Two routers - use UMP to communicate with the relay chain:
+		cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, ()>,
+		// ..and XCMP to communicate with the sibling chains.
+		XcmpQueue,
+	)>,
+>;
+
+/// Refuses every outbound message while `pallet_parameters::XcmSendSuspended` is set.
+pub struct PausableRouter<Inner>(PhantomData<Inner>);
+
+impl<Inner: SendXcm> SendXcm for PausableRouter<Inner> {
+	type Ticket = Inner::Ticket;
+
+	fn validate(destination: &mut Option<Location>, message: &mut Option<Xcm<()>>) -> SendResult<Self::Ticket> {
+		if pallet_parameters::XcmSendSuspended::<Runtime>::get() {
+			return Err(SendError::Transport("XCM sending is suspended"));
+		}
+		Inner::validate(destination, message)
+	}
+
+	fn deliver(ticket: Self::Ticket) -> Result<XcmHash, SendError> {
+		Inner::deliver(ticket)
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn ensure_successful_delivery(location: Option<Location>) {
+		Inner::ensure_successful_delivery(location)
+	}
+}
+
+impl<Inner: InspectMessageQueues> InspectMessageQueues for PausableRouter<Inner> {
+	fn clear_messages() {
+		Inner::clear_messages()
+	}
+
+	fn get_messages() -> Vec<(VersionedLocation, Vec<VersionedXcm<()>>)> {
+		Inner::get_messages()
+	}
+}
 
 /// Type for specifying how a `Location` can be converted into an `AccountId`. This is used
 /// when determining ownership of accounts for asset transacting and when attempting to use XCM

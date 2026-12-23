@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-use crate::dca::create_schedule;
-use crate::dca::schedule_fake_with_sell_order;
 use crate::liquidation::{borrow, supply};
 use crate::polkadot_test_net::*;
 use crate::utils::accounts::*;
@@ -10,7 +8,7 @@ use frame_support::assert_ok;
 use frame_support::pallet_prelude::DispatchError::Other;
 use frame_support::pallet_prelude::ValidateUnsigned;
 use frame_support::storage::with_transaction;
-use frame_support::traits::{ExistenceRequirement, OnInitialize};
+use frame_support::traits::ExistenceRequirement;
 use frame_support::{assert_noop, BoundedVec};
 use hex_literal::hex;
 use hydradx_runtime::evm::aave_trade_executor::AaveTradeExecutor;
@@ -373,6 +371,45 @@ fn sell_dot() {
 			.unwrap()
 		));
 		assert_eq!(Currencies::free_balance(ADOT, &ALICE.into()), ONE);
+	})
+}
+
+#[test]
+fn atoken_balance_through_asset_precompile_should_run_out_of_gas_instead_of_returning_zero() {
+	with_aave(|| {
+		assert_ok!(Router::sell(
+			hydradx_runtime::RuntimeOrigin::signed(ALICE.into()),
+			DOT,
+			ADOT,
+			ONE,
+			0,
+			vec![Trade {
+				pool: Aave,
+				asset_in: DOT,
+				asset_out: ADOT,
+			}]
+			.try_into()
+			.unwrap()
+		));
+		let precompile = HydraErc20Mapping::encode_evm_address(ADOT);
+		let alice = EVMAccounts::evm_address(&AccountId::from(ALICE));
+		let mut data = Into::<u32>::into(hydradx_runtime::evm::Function::BalanceOf)
+			.to_be_bytes()
+			.to_vec();
+		data.extend_from_slice(sp_core::H256::from(alice).as_bytes());
+
+		let short = Executor::<hydradx_runtime::Runtime>::view(CallContext::new_view(precompile), data.clone(), 30_000);
+		assert_eq!(
+			short.exit_reason,
+			pallet_evm::ExitReason::Error(pallet_evm::ExitError::OutOfGas)
+		);
+
+		let enough = Executor::<hydradx_runtime::Runtime>::view(CallContext::new_view(precompile), data, 2_000_000);
+		assert_eq!(
+			enough.exit_reason,
+			pallet_evm::ExitReason::Succeed(pallet_evm::ExitSucceed::Returned)
+		);
+		assert_eq!(U256::from_big_endian(&enough.value), U256::from(ONE));
 	})
 }
 
@@ -776,46 +813,6 @@ fn router_should_set_on_chain_route() {
 			route.clone().try_into().unwrap()
 		));
 		assert_eq!(Router::get_route(pair), route);
-	})
-}
-
-#[test]
-fn dca_schedule_buying_atokens_should_be_created() {
-	with_aave(|| {
-		create_schedule(
-			ALICE,
-			schedule_fake_with_sell_order(ALICE, Aave, 10 * ONE, DOT, ADOT, ONE),
-		);
-	})
-}
-
-#[test]
-fn dca_schedule_selling_atokens_should_be_created() {
-	with_aave(|| {
-		assert_ok!(hydradx_runtime::MultiTransactionPayment::add_currency(
-			hydradx_runtime::RuntimeOrigin::root(),
-			ADOT,
-			FixedU128::from_rational(1, 100000),
-		));
-		hydradx_runtime::MultiTransactionPayment::on_initialize(0);
-		assert_ok!(Router::buy(
-			hydradx_runtime::RuntimeOrigin::signed(ALICE.into()),
-			DOT,
-			ADOT,
-			1000 * ONE,
-			1000 * ONE + 2,
-			vec![Trade {
-				pool: Aave,
-				asset_in: DOT,
-				asset_out: ADOT,
-			}]
-			.try_into()
-			.unwrap()
-		));
-		create_schedule(
-			ALICE,
-			schedule_fake_with_sell_order(ALICE, Aave, 10 * ONE, ADOT, DOT, ONE),
-		);
 	})
 }
 
@@ -1265,7 +1262,8 @@ pub fn init_stableswap_with_atoken() -> Result<(AssetId, AssetId, AssetId), Disp
 		AccountId::from(BOB),
 		ADOT,
 		initial_adot_liquidity,
-	)?;
+	)
+	.map_err(|e| e.error)?;
 	assert_eq!(Currencies::free_balance(crate::aave_router::ADOT, &ALICE.into()), 1001);
 
 	//
@@ -1540,12 +1538,12 @@ fn evm_permit_set_currency_dispatch_should_pay_evm_fee_in_atoken() {
 
 		// aToken balances rebase per account: the payer's observed loss and the
 		// treasury's observed gain round independently against the scaled transfer
-		// amounts, so they legitimately differ by a wei. No value is lost — total
+		// amounts, so they can legitimately differ by a wei. No value is lost — total
 		// issuance is asserted unchanged above.
 		let fee_amount = initial_user_fee_currency_balance - user_fee_currency_balance;
 		let treasury_received = final_treasury_fee_balance - initial_treasury_fee_balance;
-		assert_eq!(fee_amount, 69833741);
-		assert_eq!(treasury_received, 69833740);
+		assert_eq!(fee_amount, 79458563);
+		assert_eq!(treasury_received, 79458563);
 	})
 }
 
@@ -1581,8 +1579,8 @@ fn atoken_evm_fee_should_reach_treasury_when_holding_pot_is_short() {
 		// holds, so the fee must reach treasury and the pot must not accumulate
 		// more than rounding dust.
 		assert_eq!(initial_pot_balance, 0);
-		assert_eq!(fee_paid, 69833741);
-		assert_eq!(treasury_received, 69833740);
+		assert_eq!(fee_paid, 79458563);
+		assert_eq!(treasury_received, 79458563);
 		assert_eq!(final_pot_balance, 0);
 		assert_eq!(Currencies::total_issuance(ADOT), initial_issuance);
 	})
@@ -1804,15 +1802,14 @@ mod ice_settlement_atoken {
 				solution_for(id)
 			));
 
-			assert_eq!(Currencies::free_balance(DOT, &alice), alice_dot + PAID_OUT);
+			// The pool paid 2 units over the aToken face value (aave's scaled-balance rounding).
+			assert_eq!(Currencies::free_balance(DOT, &alice), alice_dot + AMOUNT_IN + 2);
 			// The settlement never put the input back into her position.
 			assert_eq!(Currencies::free_balance(ADOT, &alice), alice_adot);
 			assert_eq!(reserved(ADOT, &alice), 0);
 			assert_eq!(Currencies::free_balance(ADOT, &reserve_account()), 0);
 			assert_eq!(Currencies::free_balance(ADOT, &pot()), 0);
-			// The pool paid 2 units over the aToken face value (aave's scaled-balance rounding),
-			// and everything the intent did not claim stays in the pot.
-			assert_eq!(Currencies::free_balance(DOT, &pot()), AMOUNT_IN - PAID_OUT + 2);
+			assert_eq!(Currencies::free_balance(DOT, &pot()), 0);
 			assert!(pallet_intent::Pallet::<Runtime>::get_intent(id).is_none());
 		});
 	}
@@ -1830,9 +1827,8 @@ mod ice_settlement_atoken {
 
 			println!("reserve_sent {reserve_sent}, owner_sent {owner_sent}");
 
-			// Both snapshot-bound. The gap is aave's solvency walk over ALICE's reserves, and it
-			// is what settlement used to pay for every intent - here with a single borrowed
-			// reserve, which is the smallest walk there is.
+			// Both snapshot-bound. The gap is aave's solvency walk over ALICE's reserves - here
+			// with a single borrowed reserve, which is the smallest walk there is.
 			assert_eq!(reserve_sent, 141_490);
 			assert_eq!(owner_sent, 208_156);
 		});

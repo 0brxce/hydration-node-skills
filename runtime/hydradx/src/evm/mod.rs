@@ -29,7 +29,7 @@ pub use crate::{
 	evm::accounts_conversion::{ExtendedAddressMapping, FindAuthorTruncated},
 	AssetLocation, Aura, NORMAL_DISPATCH_RATIO,
 };
-use crate::{AssetRegistry, DotAssetId, FeePriceOracle, MultiTransactionPayment, Runtime, XykPaymentAssetSupport};
+use crate::{AssetRegistry, FeePriceOracle, MultiTransactionPayment, Runtime};
 pub use fp_evm::GenesisAccount as EvmGenesisAccount;
 use frame_support::{
 	dispatch::RawOrigin,
@@ -52,7 +52,7 @@ use sp_core::{crypto::AccountId32, Get, U256};
 
 pub mod aave_trade_executor;
 mod accounts_conversion;
-mod erc20_currency;
+pub(crate) mod erc20_currency;
 pub mod event_logs;
 pub mod evm_error_decoder;
 mod evm_fee;
@@ -144,6 +144,10 @@ where
 	type Success = AccountId32;
 
 	fn try_address_origin(address: &sp_core::H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
+		if address.is_zero() {
+			return Err(origin);
+		}
+
 		origin.into().and_then(|o| match o {
 			RawOrigin::Signed(who)
 				if who == M::truncated_account_id(*address)
@@ -153,6 +157,46 @@ where
 			}
 			r => Err(OuterOrigin::from(r)),
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::RuntimeOrigin;
+	use sp_core::H160;
+
+	#[test]
+	fn ensure_address_truncated_should_reject_origin_when_evm_address_is_zero() {
+		let mut signer = [0u8; 32];
+		signer[31] = 0x80;
+		let origin = RuntimeOrigin::signed(AccountId32::new(signer));
+
+		assert!(EnsureAddressTruncated::<EvmAccounts<Runtime>>::try_address_origin(&H160::zero(), origin).is_err());
+	}
+
+	#[test]
+	fn ensure_address_truncated_should_accept_origin_when_non_zero_prefix_matches() {
+		let address = H160::from_low_u64_be(1);
+		let mut signer = [0u8; 32];
+		signer[..20].copy_from_slice(address.as_bytes());
+		let account = AccountId32::new(signer);
+		let origin = RuntimeOrigin::signed(account.clone());
+
+		let result = EnsureAddressTruncated::<EvmAccounts<Runtime>>::try_address_origin(&address, origin);
+
+		assert!(matches!(result, Ok(who) if who == account));
+	}
+
+	#[test]
+	fn ensure_address_truncated_should_accept_origin_when_non_zero_mapped_account_matches() {
+		let address = H160::from_low_u64_be(1);
+		let account = EvmAccounts::<Runtime>::truncated_account_id(address);
+		let origin = RuntimeOrigin::signed(account.clone());
+
+		let result = EnsureAddressTruncated::<EvmAccounts<Runtime>>::try_address_origin(&address, origin);
+
+		assert!(matches!(result, Ok(who) if who == account));
 	}
 }
 
@@ -191,7 +235,7 @@ impl pallet_evm::Config for Runtime {
 		pallet_evm::runner::stack::Runner<Self>, // Evm runner that we wrap
 		hydradx_adapters::price::FeeAssetBalanceInCurrency<
 			Runtime,
-			ConvertBalance<TenMinutesOraclePrice, XykPaymentAssetSupport, DotAssetId>,
+			ConvertBalance<TenMinutesOraclePrice>,
 			FeeCurrencyOverrideOrDefault, // Get account's fee payment asset
 			FungibleCurrencies<Runtime>,  // Account balance inspector
 		>,
@@ -200,10 +244,8 @@ impl pallet_evm::Config for Runtime {
 		evm_fee::DepositEvmFeeToTreasury,
 		FeeCurrencyOverrideOrDefault, // Get account's fee payment asset
 		WethAssetId,
-		ConvertBalance<TenMinutesOraclePrice, XykPaymentAssetSupport, DotAssetId>,
+		ConvertBalance<TenMinutesOraclePrice>,
 		FungibleCurrencies<Runtime>, // Multi currency support
-		XykPaymentAssetSupport,
-		DotAssetId,
 		IgnoreWithdrawFuse<Runtime>,
 	>;
 	type OnCreate = ();

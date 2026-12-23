@@ -29,12 +29,14 @@ include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 mod tests;
 
 mod benchmarking;
-mod migrations;
+pub mod migrations;
 pub mod weights;
 
 mod assets;
+pub mod check_nonzero_sender;
 pub mod circuit_breaker;
 pub mod evm;
+pub use evm::precompiles::pricing as evm_precompiles;
 pub mod gigahdx;
 pub mod governance;
 mod helpers;
@@ -133,7 +135,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: Cow::Borrowed("hydradx"),
 	impl_name: Cow::Borrowed("hydradx"),
 	authoring_version: 1,
-	spec_version: 451,
+	spec_version: 465,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -163,7 +165,6 @@ construct_runtime!(
 		Utility: pallet_utility = 13,
 		Preimage: pallet_preimage = 15,
 		Identity: pallet_identity = 17,
-		Democracy: pallet_democracy exclude_parts { Config } = 19,
 		// NOTE 19, 21, 23 & 27 are retired (was used by gov v1)
 		TechnicalCommittee: pallet_collective::<Instance2> = 25,
 		Proxy: pallet_proxy = 29,
@@ -230,9 +231,7 @@ construct_runtime!(
 		XYKWarehouseLM: warehouse_liquidity_mining::<Instance2> = 96,
 
 		RelayChainInfo: pallet_relaychain_info = 201,
-		//NOTE: DCA pallet should be declared before ParachainSystem pallet,
-		//otherwise there is no data about relay chain parent hash
-		DCA: pallet_dca = 66,
+		// NOTE 66 is retired (was used by DCA), must not be reused
 		//NOTE: Scheduler must be before ParachainSystem otherwise RelayChainBlockNumberProvider
 		//will return 0 as current block number when used with Scheduler(democracy).
 		Scheduler: pallet_scheduler = 5,
@@ -281,7 +280,7 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 
 pub type InnerSignedExtra = (
-	frame_system::CheckNonZeroSender<Runtime>,
+	check_nonzero_sender::CheckNonZeroSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
@@ -350,7 +349,6 @@ mod benches {
 		[frame_system, SystemBench::<Runtime>]
 		[pallet_balances, Balances]
 		[pallet_timestamp, Timestamp]
-		[pallet_democracy, Democracy]
 		[pallet_treasury, Treasury]
 		[pallet_scheduler, Scheduler]
 		[pallet_utility, Utility]
@@ -387,7 +385,6 @@ mod benches {
 		[pallet_duster, benchmarking::duster::Benchmark]
 		[pallet_omnipool, benchmarking::omnipool::Benchmark]
 		[pallet_route_executor, benchmarking::route_executor::Benchmark]
-		[pallet_dca, benchmarking::dca::Benchmark]
 		[pallet_fee_processor, benchmarking::fee_processor::Benchmark]
 		[pallet_xyk, benchmarking::xyk::Benchmark]
 		[pallet_dynamic_evm_fee, benchmarking::dynamic_evm_fee::Benchmark]
@@ -400,6 +397,7 @@ mod benches {
 		[pallet_intent, benchmarking::intent::Benchmark]
 		[pallet_lazy_executor, benchmarking::lazy_executor::Benchmark]
 		[pallet_ice, benchmarking::ice::Benchmark]
+		[evm_precompiles, benchmarking::precompiles::Benchmark]
 	);
 }
 
@@ -1090,7 +1088,10 @@ impl_runtime_apis! {
 				.into(),
 			})];
 
-			let mut asset_registry_locations: Vec<AssetLocation> = pallet_asset_registry::LocationAssets::<Runtime>::iter_keys().collect();
+			let mut asset_registry_locations: Vec<AssetLocation> = pallet_asset_registry::LocationAssets::<Runtime>::iter()
+				.filter(|(_, asset_id)| pallet_transaction_multi_payment::AcceptedCurrencies::<Runtime>::contains_key(asset_id))
+				.map(|(location, _)| location)
+				.collect();
 			asset_locations.append(&mut asset_registry_locations);
 
 			let versioned_locations = asset_locations.iter().map(|loc| VersionedAssetId::V5(polkadot_xcm::v5::AssetId(loc.0.clone())));
@@ -1231,6 +1232,20 @@ impl_runtime_apis! {
 					mode,
 				}
 			})
+		}
+	}
+
+	impl pallet_ice_runtime_api::LiquidityStateApi<Block> for Runtime {
+		fn liquidity_state() -> pallet_ice_runtime_api::LiquidityState {
+			let (state, existential_deposits) = pallet_ice::Pallet::<Runtime>::liquidity_state();
+			pallet_ice_runtime_api::LiquidityState { state, existential_deposits }
+		}
+
+		fn omnipool_base_fees() -> Vec<(AssetId, (Permill, Permill))> {
+			use hydradx_traits::fee::GetDynamicFee;
+			pallet_omnipool::Assets::<Runtime>::iter_keys()
+				.map(|asset| (asset, <Runtime as pallet_omnipool::Config>::Fee::get_base((asset, 0))))
+				.collect()
 		}
 	}
 
@@ -1483,8 +1498,18 @@ impl_runtime_apis! {
 										Err(BenchmarkError::Skip)
 				}
 
+				// Must pass `SafeCallFilter`; the dispatch itself may fail without failing the instruction.
+				#[allow(deprecated)]
 				fn transact_origin_and_runtime_call() -> Result<(Location, RuntimeCall), BenchmarkError> {
-					Ok((PolkadotLocation::get(), frame_system::Call::remark_with_event { remark: vec![] }.into()))
+					Ok((
+						PolkadotLocation::get(),
+						pallet_ema_oracle::Call::update_bifrost_oracle {
+							asset_a: Box::new(PolkadotLocation::get().into_versioned()),
+							asset_b: Box::new(PolkadotLocation::get().into_versioned()),
+							price: (1, 1),
+						}
+						.into(),
+					))
 				}
 
 				fn subscribe_origin() -> Result<Location, BenchmarkError> {

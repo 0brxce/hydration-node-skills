@@ -79,6 +79,18 @@ pub use weights::WeightInfo;
 pub type NamedReserveIdentifier = [u8; 8];
 pub const NAMED_RESERVE_ID: [u8; 8] = *b"ICE_int#";
 
+/// How much of `who`'s reserved `asset` can leave the account. A balance lock can pin a
+/// reserve, and settlement cannot move the pinned part.
+pub trait MovableReserve<AccountId> {
+	fn movable_reserve(asset: AssetId, who: &AccountId) -> Balance;
+}
+
+impl<AccountId> MovableReserve<AccountId> for () {
+	fn movable_reserve(_asset: AssetId, _who: &AccountId) -> Balance {
+		Balance::MAX
+	}
+}
+
 /// Solver-facing intent set: the eligible intents, plus the admission floor for
 /// each intent whose enforced minimum output differs from its own `amount_out`.
 pub type SolverIntents = (Vec<(IntentId, Intent)>, Vec<(IntentId, Balance)>);
@@ -132,6 +144,9 @@ pub mod pallet {
 
 		/// Asset registry handler
 		type RegistryHandler: Inspect<AssetId = AssetId>;
+
+		/// Reserved balance settlement can move out of an account.
+		type MovableReserve: MovableReserve<Self::AccountId>;
 
 		/// Asset Id of hub asset
 		#[pallet::constant]
@@ -499,19 +514,24 @@ impl<T: Config> Pallet<T> {
 			Error::<T>::MaxIntentsReached
 		);
 
-		Self::do_add_intent(owner, input)
+		Self::do_add_intent(owner, input, 0)
 	}
 
-	/// Creates a DCA intent for a schedule converted from `pallet-dca`.
+	/// Creates a DCA intent for a converted legacy DCA schedule, first offered to the solver at
+	/// `max(first_eligible_block, current block)`.
 	///
-	/// The per-account cap is not enforced here — see `IntentMigrator`.
+	/// The per-account cap is not enforced: refusing would strand the already released reserve.
 	///
 	/// A sub-ED `amount_out` is lifted to the ED instead of rejected: it is only the user's hard
 	/// floor, and the enforced minimum stays `max(hard limit, oracle floor)`
 	/// (`compute_dca_effective_limit`), so lifting it cannot execute the schedule any worse.
 	/// `amount_in` is deliberately not clamped — raising the spend side would change the schedule.
 	#[require_transactional]
-	pub fn do_add_migrated_intent(owner: T::AccountId, mut params: DcaParams) -> Result<IntentId, DispatchError> {
+	pub fn do_add_migrated_intent(
+		owner: T::AccountId,
+		mut params: DcaParams,
+		first_eligible_block: u32,
+	) -> Result<IntentId, DispatchError> {
 		if let Some(ed_out) = T::RegistryHandler::existential_deposit(params.asset_out) {
 			params.amount_out = params.amount_out.max(ed_out);
 		}
@@ -528,6 +548,7 @@ impl<T: Config> Pallet<T> {
 				deadline: None,
 				on_resolved: None,
 			},
+			first_eligible_block,
 		)
 	}
 
@@ -540,7 +561,11 @@ impl<T: Config> Pallet<T> {
 	}
 
 	#[require_transactional]
-	fn do_add_intent(owner: T::AccountId, input: IntentInput) -> Result<IntentId, DispatchError> {
+	fn do_add_intent(
+		owner: T::AccountId,
+		input: IntentInput,
+		first_eligible_block: u32,
+	) -> Result<IntentId, DispatchError> {
 		let now = T::TimestampProvider::now();
 		if let Some(deadline) = input.deadline {
 			log::debug!(target: OCW_LOG_TARGET, "{:?}: add_intent(), deadline: {:?}, now: {:?}, max_deadline: {:?}",
@@ -602,9 +627,10 @@ impl<T: Config> Pallet<T> {
 				// Back-dated by one period so the first trade is due immediately: `period` is the gap
 				// between trades, not a delay before the first one. `resolve_dca_intent` stamps
 				// `max(last + period, current)`, so an early fill consumes its slot and the cadence stays exact.
+				let first_eligible = current_block.max(first_eligible_block);
 				IntentData::Dca(
 					data.clone()
-						.into_data(reserve_amount, current_block.saturating_sub(data.period)),
+						.into_data(reserve_amount, first_eligible.saturating_sub(data.period)),
 				)
 			}
 			IntentDataInput::MatchFirstSwap { ref swap, match_window } => {
@@ -678,6 +704,11 @@ impl<T: Config> Pallet<T> {
 	/// reverse-pair flow in the same list covers it (`apply_conditional_offers`).
 	/// A DCA within `dca_early_window` blocks of its slot is offered only when fillable reverse-pair flow
 	/// covers its trade.
+	///
+	/// Known limitation: the counter-flow condition gates admission only and is not rechecked against
+	/// the settled solution, so a solution can still route such an intent through an AMM. This holds
+	/// because only the block author's own solver can submit (`pallet_ice::validate_unsigned` accepts
+	/// local and in-block sources and does not propagate); a malicious collator could bypass it.
 	pub fn solver_intents() -> SolverIntents {
 		let current_block: u32 = T::BlockNumberProvider::current_block_number()
 			.try_into()
@@ -776,6 +807,7 @@ impl<T: Config> Pallet<T> {
 				}
 			})
 			.collect();
+		Self::withhold_pinned_reserves(&mut intents);
 		if !conditional.is_empty() {
 			Self::apply_conditional_offers(&mut intents, &conditional);
 		}
@@ -789,14 +821,110 @@ impl<T: Config> Pallet<T> {
 		(intents, limits)
 	}
 
+	/// Settlement moves each intent's input out of its owner's reserve, and one short move fails
+	/// the whole strict solution. An intent whose reserve is pinned is withheld; an owner's older
+	/// intents draw on the movable part first.
+	fn withhold_pinned_reserves(intents: &mut Vec<SolverEntry>) {
+		let mut movable: BTreeMap<(T::AccountId, AssetId), Balance> = BTreeMap::new();
+		intents.sort_by_key(|(id, _, _)| *id);
+		intents.retain(|(id, intent, _)| {
+			let IntentData::Swap(swap) = &intent.data else {
+				return true;
+			};
+			let Some(owner) = IntentOwner::<T>::get(id) else {
+				return false;
+			};
+			let left = movable
+				.entry((owner.clone(), swap.asset_in))
+				.or_insert_with(|| T::MovableReserve::movable_reserve(swap.asset_in, &owner));
+			match left.checked_sub(swap.remaining()) {
+				Some(rest) => {
+					*left = rest;
+					true
+				}
+				None => {
+					log::debug!(target: OCW_LOG_TARGET, "{LOG_PREFIX:?}: solver_intents(), intent {id:?} withheld: reserve is pinned (movable: {left}, required: {})", swap.remaining());
+					false
+				}
+			}
+		});
+	}
+
 	/// Withholds (or, for `CappedPartial`, caps the offered remaining of) every conditional
 	/// intent that its share of fillable reverse-pair flow does not cover. Iterates to a fixpoint;
 	/// if none is reached, every conditional intent is withheld.
+	///
+	/// A waiting intent's share is the fillable reverse-pair flow at its rate, less the same-side
+	/// flow queued ahead of it: every plain swap, and every conditional one with a lower (older)
+	/// id. Only intents whose limit clears the reference price count on either side.
 	///
 	/// Shortfalls below `ed_in` are ignored on both sides: the solver direct-matches a sub-ED
 	/// excess without an AMM leg, so it is not a shortfall, and ignoring it is what makes the
 	/// fixpoint reachable under integer rounding.
 	fn apply_conditional_offers(intents: &mut Vec<SolverEntry>, conditional: &BTreeMap<IntentId, ConditionalOffer>) {
+		type FlowKey = (AssetId, AssetId, FixedU128);
+
+		let swap_of = |entry: &SolverEntry| match &entry.1.data {
+			IntentData::Swap(s) => Some(s.clone()),
+			_ => None,
+		};
+		let index: BTreeMap<IntentId, usize> = intents
+			.iter()
+			.enumerate()
+			.filter(|(_, (id, _, _))| conditional.contains_key(id))
+			.map(|(i, (id, _, _))| (*id, i))
+			.collect();
+
+		// Rates the waiting side is priced at, per directed pair.
+		let mut rates: BTreeMap<(AssetId, AssetId), Vec<FixedU128>> = BTreeMap::new();
+		for (id, offer) in conditional {
+			if let Some(w) = index.get(id).and_then(|&i| swap_of(&intents[i])) {
+				let pair_rates = rates.entry((w.asset_in, w.asset_out)).or_default();
+				if !pair_rates.contains(&offer.reverse_rate) {
+					pair_rates.push(offer.reverse_rate);
+				}
+			}
+		}
+		let rates_for = |asset_in: AssetId, asset_out: AssetId| -> Vec<FixedU128> {
+			rates.get(&(asset_in, asset_out)).cloned().unwrap_or_default()
+		};
+		let reverse_flow = |o: &SwapData, rate: FixedU128| -> Balance {
+			if rate.checked_mul_int(o.amount_in).is_some_and(|out| out >= o.amount_out) {
+				rate.checked_mul_int(o.remaining()).unwrap_or(0)
+			} else {
+				0
+			}
+		};
+		let queued_flow = |o: &SwapData, rate: FixedU128| -> Balance {
+			if rate
+				.checked_mul_int(o.amount_out)
+				.is_some_and(|cost| cost <= o.amount_in)
+			{
+				o.remaining()
+			} else {
+				0
+			}
+		};
+
+		// Plain swaps never change, so their queued flow is summed once. Reverse flow is kept
+		// current as conditional intents are withheld or capped; balances are bounded by issuance,
+		// so the saturating running sums never actually saturate.
+		let mut plain_ahead: BTreeMap<FlowKey, Balance> = BTreeMap::new();
+		let mut reverse: BTreeMap<FlowKey, Balance> = BTreeMap::new();
+		for (id, intent, _) in intents.iter() {
+			let IntentData::Swap(o) = &intent.data else { continue };
+			for rate in rates_for(o.asset_out, o.asset_in) {
+				let sum = reverse.entry((o.asset_out, o.asset_in, rate)).or_default();
+				*sum = sum.saturating_add(reverse_flow(o, rate));
+			}
+			if !conditional.contains_key(id) {
+				for rate in rates_for(o.asset_in, o.asset_out) {
+					let sum = plain_ahead.entry((o.asset_in, o.asset_out, rate)).or_default();
+					*sum = sum.saturating_add(queued_flow(o, rate));
+				}
+			}
+		}
+
 		let mut withheld: BTreeSet<IntentId> = BTreeSet::new();
 		let mut converged = false;
 		// Each changed round withholds an intent or shrinks an offer by at least ED; the bound
@@ -804,41 +932,66 @@ impl<T: Config> Pallet<T> {
 		// block but never over-offer.
 		for _ in 0..(2 * conditional.len() + 2) {
 			let mut changed = false;
+			// Conditional flow queued ahead, built in id order as the round reaches each intent.
+			let mut conditional_ahead: BTreeMap<FlowKey, Balance> = BTreeMap::new();
 			for (&id, offer) in conditional {
 				if withheld.contains(&id) {
 					continue;
 				}
-				let Some(i) = intents.iter().position(|(other, _, _)| *other == id) else {
-					continue;
-				};
-				let IntentData::Swap(w) = &intents[i].1.data else {
-					continue;
-				};
+				let Some(&i) = index.get(&id) else { continue };
+				let Some(w) = swap_of(&intents[i]) else { continue };
+				let key = (w.asset_in, w.asset_out, offer.reverse_rate);
 				let (amount_in, offered_now) = (w.amount_in, w.remaining());
-				let coverage = Self::available_reverse_flow(id, w, offer.reverse_rate, intents, conditional, &withheld);
+				let ahead = plain_ahead
+					.get(&key)
+					.copied()
+					.unwrap_or(0)
+					.saturating_add(conditional_ahead.get(&key).copied().unwrap_or(0));
+				let coverage = reverse.get(&key).copied().unwrap_or(0).saturating_sub(ahead);
+
+				let mut after = Some(w.clone());
 				match offer.kind {
 					Conditional::WholeAmount => {
 						// Tolerance is ED(asset_in); tighten to ceil-rounded demand if an asset's ED is ever material.
 						if amount_in.saturating_sub(coverage) >= offer.ed_in {
 							log::debug!(target: OCW_LOG_TARGET, "{LOG_PREFIX:?}: solver_intents(), conditional intent {id:?} withheld: counter-flow {coverage} does not cover {amount_in}");
-							withheld.insert(id);
-							changed = true;
+							after = None;
 						}
 					}
 					Conditional::CappedPartial => {
 						let cap = coverage.min(offer.stored_remaining);
 						if cap < offer.ed_in {
 							log::debug!(target: OCW_LOG_TARGET, "{LOG_PREFIX:?}: solver_intents(), conditional intent {id:?} withheld: counter-flow {coverage} below ED");
-							withheld.insert(id);
-							changed = true;
+							after = None;
 						} else if offered_now.saturating_sub(cap) >= offer.ed_in {
 							// Solver-facing budget for this block; storage is untouched and
 							// `resolve_swap_intent` recomputes `filled` from storage.
-							if let IntentData::Swap(w) = &mut intents[i].1.data {
-								w.partial = Partial::Yes(amount_in.saturating_sub(cap));
+							let partial = Partial::Yes(amount_in.saturating_sub(cap));
+							if let IntentData::Swap(view) = &mut intents[i].1.data {
+								view.partial = partial;
 							}
+							after = after.map(|a| SwapData { partial, ..a });
 							changed = true;
 						}
+					}
+				}
+
+				if after.is_none() {
+					withheld.insert(id);
+					changed = true;
+				}
+				if after.as_ref() != Some(&w) {
+					for rate in rates_for(w.asset_out, w.asset_in) {
+						if let Some(sum) = reverse.get_mut(&(w.asset_out, w.asset_in, rate)) {
+							let now = after.as_ref().map_or(0, |a| reverse_flow(a, rate));
+							*sum = sum.saturating_sub(reverse_flow(&w, rate)).saturating_add(now);
+						}
+					}
+				}
+				if let Some(a) = &after {
+					for rate in rates_for(a.asset_in, a.asset_out) {
+						let sum = conditional_ahead.entry((a.asset_in, a.asset_out, rate)).or_default();
+						*sum = sum.saturating_add(queued_flow(a, rate));
 					}
 				}
 			}
@@ -852,42 +1005,6 @@ impl<T: Config> Pallet<T> {
 			withheld.extend(conditional.keys().copied());
 		}
 		intents.retain(|(id, _, _)| !withheld.contains(id));
-	}
-
-	/// Fillable reverse-pair flow at `rate`, in `w.asset_in` units, less the same-side flow queued
-	/// ahead of `id`: every plain swap, and every conditional one with a lower (older) id. Only
-	/// intents whose limit clears the reference price count on either side.
-	fn available_reverse_flow(
-		id: IntentId,
-		w: &SwapData,
-		rate: FixedU128,
-		intents: &[SolverEntry],
-		conditional: &BTreeMap<IntentId, ConditionalOffer>,
-		withheld: &BTreeSet<IntentId>,
-	) -> Balance {
-		let mut reverse: Balance = 0;
-		let mut ahead: Balance = 0;
-		for (other, intent, _) in intents {
-			if *other == id || withheld.contains(other) {
-				continue;
-			}
-			let IntentData::Swap(o) = &intent.data else { continue };
-			if o.asset_in == w.asset_out && o.asset_out == w.asset_in {
-				if rate.checked_mul_int(o.amount_in).is_some_and(|out| out >= o.amount_out) {
-					reverse = reverse.saturating_add(rate.checked_mul_int(o.remaining()).unwrap_or(0));
-				}
-			} else if o.asset_in == w.asset_in && o.asset_out == w.asset_out {
-				let queued_ahead = *other < id || !conditional.contains_key(other);
-				if queued_ahead
-					&& rate
-						.checked_mul_int(o.amount_out)
-						.is_some_and(|cost| cost <= o.amount_in)
-				{
-					ahead = ahead.saturating_add(o.remaining());
-				}
-			}
-		}
-		reverse.saturating_sub(ahead)
 	}
 
 	/// Function validates if intent was resolved correctly
@@ -1270,11 +1387,5 @@ impl<T: Config> Pallet<T> {
 			current_id
 		});
 		(deadline as u128) << 64 | incremental_id as u128
-	}
-}
-
-impl<T: Config> ice_support::IntentMigrator<T::AccountId> for Pallet<T> {
-	fn add_migrated_intent(owner: T::AccountId, params: DcaParams) -> Result<IntentId, DispatchError> {
-		Self::do_add_migrated_intent(owner, params)
 	}
 }

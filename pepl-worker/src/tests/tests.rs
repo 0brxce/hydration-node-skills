@@ -137,6 +137,9 @@ fn map_decision_collateral_should_pass_through_when_market_is_generic() {
 		user: H160::repeat_byte(0xAB),
 		debt_to_cover: 1_000,
 		priority: 7,
+		collateral_amount: 2_000,
+		route: Route::new(),
+		valid_until: None,
 	};
 
 	let mapped = map_decision_collateral(&decision, InstanceKind::Generic, &HashMap::new(), "test")
@@ -154,6 +157,9 @@ fn map_decision_collateral_should_replace_underlying_with_atoken_when_market_is_
 		user: H160::repeat_byte(0xAB),
 		debt_to_cover: 1_000,
 		priority: 7,
+		collateral_amount: 2_000,
+		route: Route::new(),
+		valid_until: None,
 	};
 	let atoken_map = HashMap::from([(670u32, 67u32)]); // stHDX -> GIGAHDX aToken
 
@@ -177,6 +183,9 @@ fn map_decision_collateral_should_return_none_when_atoken_mapping_is_missing() {
 		user: H160::repeat_byte(0xAB),
 		debt_to_cover: 1_000,
 		priority: 7,
+		collateral_amount: 2_000,
+		route: Route::new(),
+		valid_until: None,
 	};
 
 	assert_eq!(
@@ -197,6 +206,20 @@ fn encode_liquidation_opaque_should_encode_liquidate_with_pool_when_pool_is_give
 		user: H160::repeat_byte(0xAB),
 		debt_to_cover: 123_456,
 		priority: 42,
+		collateral_amount: 200_000,
+		route: Route::truncate_from(vec![
+			hydradx_traits::router::Trade {
+				pool: hydradx_traits::router::PoolType::Stableswap(100),
+				asset_in: 5,
+				asset_out: 2,
+			},
+			hydradx_traits::router::Trade {
+				pool: hydradx_traits::router::PoolType::Omnipool,
+				asset_in: 2,
+				asset_out: 10,
+			},
+		]),
+		valid_until: None,
 	};
 	let market_pool = H160::repeat_byte(0x77);
 
@@ -212,7 +235,7 @@ fn encode_liquidation_opaque_should_encode_liquidate_with_pool_when_pool_is_give
 			user,
 			debt_to_cover,
 			unsigned_priority,
-			..
+			route,
 		}) => {
 			assert_eq!(pool, market_pool);
 			assert_eq!(collateral_asset, 5);
@@ -220,6 +243,7 @@ fn encode_liquidation_opaque_should_encode_liquidate_with_pool_when_pool_is_give
 			assert_eq!(user, H160::repeat_byte(0xAB));
 			assert_eq!(debt_to_cover, 123_456);
 			assert_eq!(unsigned_priority, Some(42));
+			assert_eq!(route, decision.route);
 		}
 		other => panic!("unexpected call encoded: {other:?}"),
 	}
@@ -891,4 +915,584 @@ fn apply_oracle_updates_should_leave_derived_reserve_when_base_price_is_unknown(
 	assert!(decisions.is_empty());
 
 	assert_eq!(price_of(&mm, "stHDX"), U256::from(250u32));
+}
+
+fn routable_decision(collateral_asset: AssetId, debt_asset: AssetId) -> LiquidationDecision {
+	LiquidationDecision {
+		collateral_asset,
+		debt_asset,
+		user: sp_core::H160::repeat_byte(0xAB),
+		debt_to_cover: 1_000,
+		priority: 7,
+		collateral_amount: 2_000,
+		route: Route::new(),
+		valid_until: None,
+	}
+}
+
+// Pre-upgrade runtime or undecodable snapshot: keep the empty route so the router falls back to
+// its stored routes, exactly as before routing existed.
+#[test]
+fn route_decision_should_keep_empty_route_when_liquidity_state_is_unavailable() {
+	let decision = routable_decision(690, 44);
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, None, decision.clone(), "test"),
+		Ok(decision)
+	);
+}
+
+/// Omnipool with assets 5 and 10 at price 1; every other venue empty.
+fn omnipool_liquidity_state(slip_fee_levels: &[(AssetId, (u8, u8))]) -> routing::LiquidityState {
+	use amm_simulator::omnipool::OmnipoolSnapshot;
+	use pallet_omnipool::types::{AssetReserveState, SlipFeeConfig, SlipFeeLevels, Tradability};
+	use std::sync::Arc;
+
+	let pool = AssetReserveState {
+		reserve: 1_000_000 * 10u128.pow(12),
+		hub_reserve: 1_000_000 * 10u128.pow(12),
+		shares: 1_000_000 * 10u128.pow(12),
+		protocol_shares: 0,
+		cap: u128::MAX,
+		tradable: Tradability::all(),
+	};
+	let omnipool = OmnipoolSnapshot {
+		assets: [(5, pool), (10, pool)].into_iter().collect(),
+		hub_asset_id: 1,
+		max_in_ratio: 3,
+		max_out_ratio: 3,
+		slip_fee: Some(SlipFeeConfig {
+			max_slip_fee: sp_runtime::Permill::from_percent(50),
+		}),
+		slip_fee_levels: slip_fee_levels
+			.iter()
+			.map(|&(asset, (level_in, level_out))| (asset, SlipFeeLevels { level_in, level_out }))
+			.collect(),
+		..Default::default()
+	};
+	(
+		Arc::new(omnipool),
+		Arc::default(),
+		Arc::new(amm_simulator::aave::Snapshot {
+			reserves: Default::default(),
+			contract: Default::default(),
+			pairs: Vec::new(),
+		}),
+		Arc::default(),
+		Arc::default(),
+	)
+}
+
+// The route check runs before the dry run: pricing a lowered asset at the full slip fee would
+// record a shortfall and halve a liquidation the chain accepts at full size.
+#[test]
+fn route_decision_should_accept_full_size_when_lowered_level_covers_debt() {
+	let collateral_amount = 100_000 * 10u128.pow(12);
+	let full = omnipool_liquidity_state(&[]);
+	let lowered = omnipool_liquidity_state(&[(5, (0, 0)), (10, (0, 0))]);
+	let (_, out_full) = routing::best_sell_route(&full, 5, 10, collateral_amount).expect("route at full level");
+	let (route, out_lowered) =
+		routing::best_sell_route(&lowered, 5, 10, collateral_amount).expect("route at lowered level");
+	assert!(out_lowered > out_full);
+
+	let decision = LiquidationDecision {
+		debt_to_cover: (out_full + out_lowered) / 2,
+		collateral_amount,
+		..routable_decision(5, 10)
+	};
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&full), decision.clone(), "test"),
+		Err(routing::Unroutable::Shortfall)
+	);
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&lowered), decision.clone(), "test"),
+		Ok(LiquidationDecision { route, ..decision })
+	);
+}
+
+#[test]
+fn best_sell_route_should_use_in_level_of_asset_in_and_out_level_of_asset_out_when_levels_differ() {
+	let collateral_amount = 100_000 * 10u128.pow(12);
+	let mixed = omnipool_liquidity_state(&[(5, (0, 255)), (10, (255, 0))]);
+	let lowered = omnipool_liquidity_state(&[(5, (0, 0)), (10, (0, 0))]);
+	let full = omnipool_liquidity_state(&[]);
+	let (_, out_mixed) = routing::best_sell_route(&mixed, 5, 10, collateral_amount).expect("route at mixed levels");
+	let (_, out_lowered) =
+		routing::best_sell_route(&lowered, 5, 10, collateral_amount).expect("route at lowered levels");
+	let (_, out_full) = routing::best_sell_route(&full, 5, 10, collateral_amount).expect("route at full level");
+	assert_eq!(out_mixed, out_lowered);
+	assert_eq!(
+		(out_lowered, out_full),
+		(83_333_333_333_333_333, 70_312_500_000_000_000)
+	);
+}
+
+const RAISED_FEES: (sp_runtime::Permill, sp_runtime::Permill) = (
+	sp_runtime::Permill::from_percent(5),
+	sp_runtime::Permill::from_percent(1),
+);
+const BASE_FEES: (sp_runtime::Permill, sp_runtime::Permill) = (
+	sp_runtime::Permill::from_parts(2_500),
+	sp_runtime::Permill::from_parts(500),
+);
+const BASE_FEE_SALE_AMOUNT: Balance = 100_000 * 10u128.pow(12);
+
+/// `omnipool_liquidity_state` with the slip fee on and `fees` charged on assets 5 and 10.
+fn liquidity_state_with_fees(
+	fees: (sp_runtime::Permill, sp_runtime::Permill),
+	base_fees: Option<(sp_runtime::Permill, sp_runtime::Permill)>,
+) -> routing::LiquidityState {
+	let mut state = omnipool_liquidity_state(&[]);
+	let omnipool = std::sync::Arc::make_mut(&mut state.0);
+	omnipool.fees = [(5, fees), (10, fees)].into_iter().collect();
+	omnipool.base_fees = base_fees.map(|base| [(5, base), (10, base)].into_iter().collect());
+	state
+}
+
+/// The sale priced the way the chain executes a liquidation sale: base fees, no slip fee.
+fn base_fee_sale() -> (Route<AssetId>, Balance) {
+	let mut state = liquidity_state_with_fees(BASE_FEES, None);
+	std::sync::Arc::make_mut(&mut state.0).slip_fee = None;
+	routing::best_sell_route(&state, 5, 10, BASE_FEE_SALE_AMOUNT).expect("route at base fees")
+}
+
+#[test]
+fn route_decision_should_use_base_fees_when_snapshot_has_base_fees() {
+	let (route, base_fee_out) = base_fee_sale();
+	assert_eq!(base_fee_out, 83_086_899_454_143_922);
+	let decision = LiquidationDecision {
+		debt_to_cover: base_fee_out,
+		collateral_amount: BASE_FEE_SALE_AMOUNT,
+		..routable_decision(5, 10)
+	};
+	let state = liquidity_state_with_fees(RAISED_FEES, Some(BASE_FEES));
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&state), decision.clone(), "test"),
+		Ok(LiquidationDecision { route, ..decision })
+	);
+}
+
+#[test]
+fn route_decision_should_return_shortfall_when_snapshot_has_no_base_fees() {
+	let (_, base_fee_out) = base_fee_sale();
+	let decision = LiquidationDecision {
+		debt_to_cover: base_fee_out,
+		collateral_amount: BASE_FEE_SALE_AMOUNT,
+		..routable_decision(5, 10)
+	};
+	let state = liquidity_state_with_fees(RAISED_FEES, None);
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&state), decision, "test"),
+		Err(routing::Unroutable::Shortfall)
+	);
+}
+
+#[test]
+fn decode_liquidity_state_should_return_none_when_snapshot_is_malformed() {
+	assert!(routing::decode_liquidity_state(&[0xFF, 0x01], "test").is_none());
+}
+
+use hydradx_traits::router::PoolType;
+
+const STABLE_POOL: AssetId = 100;
+const STABLE_SALE_AMOUNT: Balance = 2_000 * 10u128.pow(12);
+
+fn stableswap_flags(bits: u8) -> pallet_stableswap::types::Tradability {
+	pallet_stableswap::types::Tradability::from_bits_truncate(bits)
+}
+
+/// As mainnet pool 146 held apyUSD: it can be bought and withdrawn, not sold or added.
+const BUY_AND_REMOVE_ONLY: u8 = 0b1010;
+const SELL_AND_ADD_ONLY: u8 = 0b0101;
+
+/// `omnipool_liquidity_state` plus stableswap pool 100 holding assets 5 and 10, the better venue.
+/// `stored` is `Stableswap::AssetTradability` of the pool as the worker reads it from storage.
+fn liquidity_state_with_stable_pool(stored: &[(AssetId, u8)]) -> routing::LiquidityState {
+	use hydra_dx_math::stableswap::types::AssetReserve;
+	use pallet_stableswap::types::PoolSnapshot;
+
+	let mut state = omnipool_liquidity_state(&[]);
+	let pool = PoolSnapshot {
+		assets: vec![5, 10].try_into().unwrap(),
+		reserves: vec![AssetReserve::new(1_000_000 * 10u128.pow(12), 12); 2]
+			.try_into()
+			.unwrap(),
+		amplification: 100,
+		fee: sp_runtime::Permill::from_parts(400),
+		block_fee: sp_runtime::Permill::from_parts(400),
+		pegs: vec![(1, 1); 2].try_into().unwrap(),
+		share_issuance: 2_000_000 * 10u128.pow(18),
+	};
+	std::sync::Arc::make_mut(&mut state.1).pools.insert(STABLE_POOL, pool);
+	let stored: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = stored
+		.iter()
+		.map(|(asset_id, bits)| {
+			let key =
+				pallet_stableswap::AssetTradability::<hydradx_runtime::Runtime>::hashed_key_for(STABLE_POOL, asset_id);
+			(key, vec![*bits])
+		})
+		.collect();
+	routing::fill_from_storage(&mut state, |key| stored.get(key).cloned());
+	state
+}
+
+/// `liquidity_state_with_stable_pool` with the Omnipool emptied, so the pool is the only venue.
+fn liquidity_state_with_stable_pool_only(stored: &[(AssetId, u8)]) -> routing::LiquidityState {
+	let mut state = liquidity_state_with_stable_pool(stored);
+	std::sync::Arc::make_mut(&mut state.0).assets.clear();
+	state
+}
+
+fn stable_sale_decision(collateral_asset: AssetId, debt_asset: AssetId) -> LiquidationDecision {
+	LiquidationDecision {
+		debt_to_cover: STABLE_SALE_AMOUNT / 2,
+		collateral_amount: STABLE_SALE_AMOUNT,
+		..routable_decision(collateral_asset, debt_asset)
+	}
+}
+
+fn route_of(hops: &[(hydradx_traits::router::PoolType<AssetId>, AssetId, AssetId)]) -> Route<AssetId> {
+	Route::truncate_from(
+		hops.iter()
+			.map(|(pool, asset_in, asset_out)| hydradx_traits::router::Trade {
+				pool: *pool,
+				asset_in: *asset_in,
+				asset_out: *asset_out,
+			})
+			.collect(),
+	)
+}
+
+#[test]
+fn fill_from_storage_should_set_stableswap_tradability_when_storage_holds_an_entry() {
+	let state = liquidity_state_with_stable_pool(&[(5, BUY_AND_REMOVE_ONLY)]);
+
+	assert_eq!(
+		state.1.tradability,
+		[((STABLE_POOL, 5), stableswap_flags(BUY_AND_REMOVE_ONLY))]
+			.into_iter()
+			.collect()
+	);
+}
+
+// Guard: a read that fails reaches the worker as `None`, and must not stop liquidations.
+#[test]
+fn fill_from_storage_should_leave_stableswap_unrestricted_when_storage_returns_nothing() {
+	let state = liquidity_state_with_stable_pool(&[]);
+
+	assert!(state.1.tradability.is_empty());
+	assert_eq!(
+		routing::best_sell_route(&state, 5, 10, STABLE_SALE_AMOUNT),
+		Some((
+			route_of(&[(PoolType::Stableswap(STABLE_POOL), 5, 10)]),
+			1_999_160_412_509_871
+		))
+	);
+}
+
+#[test]
+fn route_decision_should_return_no_route_when_the_only_pool_refuses_the_collateral_sale() {
+	let state = liquidity_state_with_stable_pool_only(&[(5, BUY_AND_REMOVE_ONLY)]);
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&state), stable_sale_decision(5, 10), "test"),
+		Err(routing::Unroutable::NoRoute)
+	);
+}
+
+#[test]
+fn route_decision_should_return_no_route_when_the_only_pool_refuses_to_pay_out_the_debt_asset() {
+	let state = liquidity_state_with_stable_pool_only(&[(10, SELL_AND_ADD_ONLY)]);
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&state), stable_sale_decision(5, 10), "test"),
+		Err(routing::Unroutable::NoRoute)
+	);
+}
+
+// Guard: the flags of mainnet pool 146 leave the other direction open, and the worker must keep
+// using it.
+#[test]
+fn route_decision_should_route_through_the_pool_when_only_the_opposite_direction_is_disabled() {
+	let decision = stable_sale_decision(10, 5);
+	let unrestricted = routing::route_decision(
+		InstanceKind::Generic,
+		Some(&liquidity_state_with_stable_pool_only(&[])),
+		decision.clone(),
+		"test",
+	);
+	assert_eq!(
+		unrestricted,
+		Ok(LiquidationDecision {
+			route: route_of(&[(PoolType::Stableswap(STABLE_POOL), 10, 5)]),
+			..decision.clone()
+		})
+	);
+	let state = liquidity_state_with_stable_pool_only(&[(5, BUY_AND_REMOVE_ONLY)]);
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&state), decision, "test"),
+		unrestricted
+	);
+}
+
+#[test]
+fn route_decision_should_sell_on_another_venue_when_the_pool_refuses_the_collateral_sale() {
+	let decision = stable_sale_decision(5, 10);
+	assert_eq!(
+		routing::route_decision(
+			InstanceKind::Generic,
+			Some(&liquidity_state_with_stable_pool(&[])),
+			decision.clone(),
+			"test"
+		),
+		Ok(LiquidationDecision {
+			route: route_of(&[(PoolType::Stableswap(STABLE_POOL), 5, 10)]),
+			..decision.clone()
+		})
+	);
+	let state = liquidity_state_with_stable_pool(&[(5, BUY_AND_REMOVE_ONLY)]);
+
+	assert_eq!(
+		routing::route_decision(InstanceKind::Generic, Some(&state), decision.clone(), "test"),
+		Ok(LiquidationDecision {
+			route: route_of(&[(PoolType::Omnipool, 5, 10)]),
+			..decision
+		})
+	);
+}
+
+#[test]
+fn first_viable_liquidation_should_return_next_option_when_first_dry_run_fails() {
+	let pool = EvmAddress::repeat_byte(0x11);
+	let failing = routable_decision(690, 44);
+	let viable = routable_decision(5, 10);
+	let dry_runs = AtomicUsize::new(0);
+	let mut verdicts = vec![
+		DryRun::WouldSucceed,
+		DryRun::WouldFail(sp_runtime::DispatchError::Other("NotProfitable")),
+	];
+	let mut dry_run_calls = Vec::new();
+
+	let call = first_viable_liquidation(
+		pool,
+		InstanceKind::Generic,
+		vec![failing.clone(), viable.clone()],
+		None,
+		&dry_runs,
+		|call| {
+			dry_run_calls.push(call);
+			verdicts.pop().expect("one verdict per dry run")
+		},
+		"test",
+	);
+
+	assert_eq!(call, Some(liquidation_call(&viable, pool)));
+	assert_eq!(
+		dry_run_calls,
+		vec![liquidation_call(&failing, pool), liquidation_call(&viable, pool)]
+	);
+	assert_eq!(dry_runs.load(Ordering::Relaxed), 2);
+}
+
+fn not_profitable() -> DryRun {
+	DryRun::WouldFail(pallet_liquidation::Error::<hydradx_runtime::Runtime>::NotProfitable.into())
+}
+
+// How an EVM revert the runtime has no error for reaches the worker.
+fn unmapped_revert() -> DryRun {
+	DryRun::WouldFail(sp_runtime::DispatchError::Other(""))
+}
+
+#[test]
+fn first_viable_liquidation_should_return_half_size_when_no_option_is_profitable_at_full_size() {
+	let pool = EvmAddress::repeat_byte(0x11);
+	let best = routable_decision(690, 44);
+	let other = routable_decision(5, 10);
+	let half_of_best = LiquidationDecision {
+		debt_to_cover: 500,
+		collateral_amount: 1_000,
+		..best.clone()
+	};
+	let dry_runs = AtomicUsize::new(0);
+	let mut verdicts = vec![DryRun::WouldSucceed, not_profitable(), not_profitable()];
+	let mut dry_run_calls = Vec::new();
+
+	let call = first_viable_liquidation(
+		pool,
+		InstanceKind::Generic,
+		vec![best.clone(), other.clone()],
+		None,
+		&dry_runs,
+		|call| {
+			dry_run_calls.push(call);
+			verdicts.pop().expect("one verdict per dry run")
+		},
+		"test",
+	);
+
+	assert_eq!(call, Some(liquidation_call(&half_of_best, pool)));
+	assert_eq!(
+		dry_run_calls,
+		vec![
+			liquidation_call(&best, pool),
+			liquidation_call(&other, pool),
+			liquidation_call(&half_of_best, pool)
+		]
+	);
+	assert_eq!(dry_runs.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn first_viable_liquidation_should_retry_only_unprofitable_options_at_half_size() {
+	let pool = EvmAddress::repeat_byte(0x11);
+	let best = routable_decision(690, 44);
+	let other = routable_decision(5, 10);
+	let half_of_other = LiquidationDecision {
+		debt_to_cover: 500,
+		collateral_amount: 1_000,
+		..other.clone()
+	};
+	let dry_runs = AtomicUsize::new(0);
+	let mut verdicts = vec![DryRun::WouldSucceed, not_profitable(), unmapped_revert()];
+	let mut dry_run_calls = Vec::new();
+
+	let call = first_viable_liquidation(
+		pool,
+		InstanceKind::Generic,
+		vec![best.clone(), other.clone()],
+		None,
+		&dry_runs,
+		|call| {
+			dry_run_calls.push(call);
+			verdicts.pop().expect("one verdict per dry run")
+		},
+		"test",
+	);
+
+	assert_eq!(call, Some(liquidation_call(&half_of_other, pool)));
+	assert_eq!(
+		dry_run_calls,
+		vec![
+			liquidation_call(&best, pool),
+			liquidation_call(&other, pool),
+			liquidation_call(&half_of_other, pool)
+		]
+	);
+	assert_eq!(dry_runs.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn first_viable_liquidation_should_not_retry_smaller_when_failure_is_not_a_shortfall() {
+	let dry_runs = AtomicUsize::new(0);
+
+	let call = first_viable_liquidation(
+		EvmAddress::repeat_byte(0x11),
+		InstanceKind::Generic,
+		vec![routable_decision(690, 44), routable_decision(5, 10)],
+		None,
+		&dry_runs,
+		|_| unmapped_revert(),
+		"test",
+	);
+
+	assert_eq!(call, None);
+	assert_eq!(dry_runs.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn first_viable_liquidation_should_return_none_when_no_size_is_profitable() {
+	let dry_runs = AtomicUsize::new(0);
+
+	let call = first_viable_liquidation(
+		EvmAddress::repeat_byte(0x11),
+		InstanceKind::Generic,
+		vec![routable_decision(690, 44), routable_decision(5, 10)],
+		None,
+		&dry_runs,
+		|_| not_profitable(),
+		"test",
+	);
+
+	assert_eq!(call, None);
+	assert_eq!(
+		dry_runs.load(Ordering::Relaxed),
+		2 * (MAX_SIZE_DOWN_HALVINGS as usize + 1)
+	);
+}
+
+#[test]
+fn next_block_timestamp_should_advance_after_the_extra_fill_block() {
+	assert_eq!(next_block_timestamp(1_794_239_616, MAX_BLOCKS_PER_SLOT), 1_794_239_622);
+}
+
+#[test]
+fn next_block_timestamp_should_keep_now_while_the_extra_fill_block_is_available() {
+	for blocks_at_now in 1..MAX_BLOCKS_PER_SLOT {
+		assert_eq!(next_block_timestamp(1_794_239_616, blocks_at_now), 1_794_239_616);
+	}
+}
+
+#[test]
+fn liquidation_valid_until_should_be_two_blocks_after_decision_when_runtime_has_expiring_call() {
+	assert_eq!(liquidation_valid_until(SUBMIT_LIQUIDATION_SPEC_VERSION, 100), Some(102));
+}
+
+#[test]
+fn liquidation_valid_until_should_be_none_when_runtime_predates_expiring_call() {
+	assert_eq!(liquidation_valid_until(SUBMIT_LIQUIDATION_SPEC_VERSION - 1, 100), None);
+}
+
+#[test]
+fn submit_cooldown_blocks_should_be_liquidation_lifetime_when_liquidation_expires() {
+	assert_eq!(submit_cooldown_blocks(Some(102)), 2);
+}
+
+#[test]
+fn submit_cooldown_blocks_should_be_four_when_liquidation_does_not_expire() {
+	assert_eq!(submit_cooldown_blocks(None), 4);
+}
+
+#[test]
+fn liquidation_call_should_be_submit_liquidation_when_decision_expires() {
+	let pool = sp_core::H160::repeat_byte(0x09);
+	let decision = LiquidationDecision {
+		valid_until: Some(102),
+		..routable_decision(5, 10)
+	};
+
+	assert_eq!(
+		liquidation_call(&decision, pool),
+		RuntimeCall::Liquidation(pallet_liquidation::Call::submit_liquidation {
+			pool,
+			collateral_asset: 5,
+			debt_asset: 10,
+			user: sp_core::H160::repeat_byte(0xAB),
+			debt_to_cover: 1_000,
+			route: Route::new(),
+			priority: 7,
+			valid_until: 102,
+		})
+	);
+}
+
+#[test]
+fn liquidation_call_should_be_liquidate_with_pool_when_decision_does_not_expire() {
+	let pool = sp_core::H160::repeat_byte(0x09);
+
+	assert_eq!(
+		liquidation_call(&routable_decision(5, 10), pool),
+		RuntimeCall::Liquidation(pallet_liquidation::Call::liquidate_with_pool {
+			pool,
+			collateral_asset: 5,
+			debt_asset: 10,
+			user: sp_core::H160::repeat_byte(0xAB),
+			debt_to_cover: 1_000,
+			route: Route::new(),
+			unsigned_priority: Some(7),
+		})
+	);
 }

@@ -24,7 +24,7 @@ use super::harness::{
 };
 use super::PATH_TO_SNAPSHOT;
 use hydradx_traits::amm::SimulatorSet;
-use ice_solver::common::split::{adjust_amm_output, claimed_out, SellBudget, SPLIT_GRID};
+use ice_solver::common::split::{claimed_out, SellBudget, SPLIT_GRID};
 use ice_solver::common::RouteCache;
 use sp_core::U256;
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,16 +170,16 @@ fn intent_should_settle_through_both_routes_when_the_new_pool_prices_the_first_c
 			let solution = run_and_submit_as::<V4Solver>(SolverMode::V4, "stableswap_split");
 			let received = Currencies::free_balance(WETH, &alice) - before;
 
-			let single_route: Shape = vec![(existing_route(), sale, 39_316_158_329_486_508_810)];
+			let single_route: Shape = vec![(existing_route(), sale, 39320051018430022322)];
 			assert_eq!(pools(&single), single_route);
-			assert_eq!(resolved(&single), vec![(ALICE_ID, sale, 39_316_158_329_486_508_810)]);
+			assert_eq!(resolved(&single), vec![(ALICE_ID, sale, 39320051018430022322)]);
 			let split: Shape = vec![
-				(vec![PoolType::Stableswap(pool)], 4 * UNIT, 3_920_465_932_961_080_778),
-				(existing_route(), 35_999_999_999_999_999_998, 35_552_341_506_643_445_547),
+				(vec![PoolType::Stableswap(pool)], 4 * UNIT, 3920854097904938309),
+				(existing_route(), 35_999_999_999_999_999_998, 35555861540455984498),
 			];
 			assert_eq!(pools(&solution), split);
-			assert_eq!(resolved(&solution), vec![(ALICE_ID, sale, 39_472_807_439_604_526_325)]);
-			assert_eq!(received, 39_472_807_439_604_526_325);
+			assert_eq!(resolved(&solution), vec![(ALICE_ID, sale, 39476715638360922807)]);
+			assert_eq!(received, 39476755115116037928);
 		});
 }
 
@@ -199,10 +199,10 @@ fn intent_should_stay_on_one_route_when_split_gain_is_below_threshold() {
 			let single = solve_as::<V4NoSplit>().expect("resolves");
 			let solution = run_and_submit_as::<V4Solver>(SolverMode::V4, "stableswap_below_threshold");
 
-			let one_route: Shape = vec![(existing_route(), sale, 19_913_168_068_155_459_090)];
+			let one_route: Shape = vec![(existing_route(), sale, 19915139668954286360)];
 			assert_eq!(pools(&single), one_route);
 			assert_eq!(pools(&solution), one_route);
-			assert_eq!(resolved(&solution), vec![(ALICE_ID, sale, 19_913_168_068_155_459_090)]);
+			assert_eq!(resolved(&solution), vec![(ALICE_ID, sale, 19915139668954286360)]);
 		});
 }
 
@@ -227,33 +227,30 @@ fn netting_should_split_only_the_residual_when_opposing_flow_leaves_one() {
 			// Bob's side is matched against Alice's and never reaches a pool; only
 			// Alice's residual is routed, and only it is split.
 			let residual = 42_000_800_000_000_000_000;
-			assert_eq!(
-				pools(&single),
-				vec![(existing_route(), residual, 41_140_146_721_530_196_571)]
-			);
+			assert_eq!(pools(&single), vec![(existing_route(), residual, 41144220003383813419)]);
 			assert_eq!(
 				pools(&solution),
 				vec![
 					(
 						vec![PoolType::Stableswap(pool)],
 						4_200_080_000_000_000_000,
-						4_098_422_336_583_598_486
+						4098828120973359236
 					),
-					(existing_route(), 37_800_719_999_999_999_998, 37_261_524_673_764_943_420),
+					(existing_route(), 37_800_719_999_999_999_998, 37265213933633633015),
 				]
 			);
 			assert_eq!(
 				resolved(&single),
 				vec![
 					(BOB_ID, 8 * UNIT, 7_997_600_160_000_000_000),
-					(ALICE_ID, 50 * UNIT, 49_138_546_721_530_196_571),
+					(ALICE_ID, 50 * UNIT, 49142620003383813419),
 				]
 			);
 			assert_eq!(
 				resolved(&solution),
 				vec![
 					(BOB_ID, 8 * UNIT, 7_997_600_160_000_000_002),
-					(ALICE_ID, 50 * UNIT, 49_358_347_010_348_541_906),
+					(ALICE_ID, 50 * UNIT, 49362442054606992251),
 				]
 			);
 		});
@@ -379,7 +376,7 @@ fn probe_split_gains_on_real_state() {
 						continue;
 					}
 					let routes = cache.routes(a, b, &state).len();
-					let Some((_, single_out, _)) = cache.best_sell(a, b, amount, &state) else {
+					let Some((single, _)) = cache.best_sell(a, b, amount, &state) else {
 						continue;
 					};
 					routable += 1;
@@ -395,13 +392,14 @@ fn probe_split_gains_on_real_state() {
 					if routed.legs.len() < 2 {
 						continue;
 					}
-					let gain = claimed_out(&routed.legs).saturating_sub(adjust_amm_output(single_out));
+					let gain = claimed_out(&routed.legs, &cache.tolerance)
+						.saturating_sub(single.claimed_out(&cache.tolerance));
 					let legs: Vec<(Vec<PoolType<AssetId>>, u128)> = routed
 						.legs
 						.iter()
 						.map(|l| (pools_of(&l.route), l.amount_in * 100 / amount))
 						.collect();
-					splits.push((a, b, amount, single_out, gain, price_b, legs));
+					splits.push((a, b, amount, single.amount_out, gain, price_b, legs));
 				}
 			}
 			// Trades a user would place keep most of their value on the single route;
@@ -490,10 +488,10 @@ fn probe_split_batches_on_real_state() {
 				if a == b || cache.routes(a, b, &state).len() < 2 {
 					continue;
 				}
-				let Some((_, single_out, _)) = cache.best_sell(a, b, amount, &state) else {
+				let Some((single, _)) = cache.best_sell(a, b, amount, &state) else {
 					continue;
 				};
-				if cents(single_out, price_b) < 900_000 {
+				if cents(single.amount_out, price_b) < 900_000 {
 					continue;
 				}
 				if cache
@@ -515,7 +513,7 @@ fn probe_split_batches_on_real_state() {
 		};
 		let mut order = |a: AssetId, b: AssetId, usd: u128, owner: usize| -> Option<Order> {
 			let amount_in = usd_amount(usd, prices[&a])?;
-			let (_, quote, _) = cache.best_sell(a, b, amount_in, &state)?;
+			let quote = cache.best_sell(a, b, amount_in, &state)?.0.amount_out;
 			Some(Order {
 				owner: AccountId::from([100 + owner as u8; 32]),
 				asset_in: a,
@@ -630,9 +628,10 @@ fn probe_split_case_on_chain() {
 				.collect();
 			println!("  {:?}: at 25/50/75/97/100 % -> {outs:?}", pools_of(&route));
 		}
-		let (route, quote, _) = cache
+		let (single, _) = cache
 			.best_sell(asset_in, asset_out, amount, &state)
 			.expect("pair is routable");
+		let (route, quote) = (single.route, single.amount_out);
 		let split = cache
 			.best_split_sell(
 				asset_in,
