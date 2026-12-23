@@ -1,9 +1,9 @@
-name: Upstream Sync
+name: Sync from upstream
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "11 */6 * * *"
+    - cron: "0 */6 * * *"
 
 permissions:
   contents: write
@@ -23,10 +23,43 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Merge upstream changes
+        env:
+          UPSTREAM_URL: https://github.com/solanabr/auditor-skill.git
         run: |
-          git remote add upstream https://github.com/galacticcouncil/hydration-node.git || \
-            git remote set-url upstream https://github.com/galacticcouncil/hydration-node.git
+          git remote add upstream "$UPSTREAM_URL" || git remote set-url upstream "$UPSTREAM_URL"
 
-          git fetch upstream master
-          git merge --no-edit upstream/master
-          git push origin master
+          # Detect upstream default branch (handles main, master, etc.)
+          UPSTREAM_BRANCH=$(git ls-remote --symref upstream HEAD | awk '/^ref:/ {sub("refs/heads/", "", $2); print $2}')
+          UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-main}"
+          LOCAL_BRANCH="${GITHUB_REF_NAME:-main}"
+
+          git fetch upstream "$UPSTREAM_BRANCH"
+
+          # Exit cleanly if nothing new upstream
+          if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
+            echo "Already up to date."
+            exit 0
+          fi
+
+          PRE_MERGE_SHA=$(git rev-parse HEAD)
+
+          # Stage merge without committing yet so we can strip any upstream workflow changes first
+          if ! git merge --no-commit --no-ff -X ours "upstream/$UPSTREAM_BRANCH"; then
+            # Resolve non-content conflicts (e.g. modify/delete, binary) in favor of pre-merge HEAD
+            git diff --name-only --diff-filter=U | while IFS= read -r f; do
+              if git cat-file -e "$PRE_MERGE_SHA:$f" 2>/dev/null; then
+                git checkout "$PRE_MERGE_SHA" -- "$f"
+              else
+                git rm -f --ignore-unmatch -- "$f"
+              fi
+            done
+          fi
+
+          # Remove ALL upstream .github/workflows additions/edits, then restore ours
+          git rm -rf --ignore-unmatch .github/workflows/
+          if git cat-file -e "$PRE_MERGE_SHA:.github/workflows" 2>/dev/null; then
+            git checkout "$PRE_MERGE_SHA" -- .github/workflows/
+          fi
+
+          git commit --no-edit
+          git push origin "$LOCAL_BRANCH"
